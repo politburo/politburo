@@ -1,7 +1,10 @@
 import type { Options } from "../arguments/arguments.ts";
 import { LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN } from "../mail/listen.ts";
 
-export const USAGE = `Usage: politburo <command> [options]
+const LINK_RULE = `POLITBURO_SESSION_LINK must start with https:// and a host.
+Use up to 2048 visible ASCII characters with no username, password or backslash.`;
+
+export const USAGE: string = `Usage: politburo <command> [options]
 
 Working as a session
   join              Report in with an invite or resume.
@@ -12,7 +15,7 @@ Working as a session
   positions         Find positions you can contact.
   listen            Wait for new mail and notices.
   heartbeat         Tell the server you are still here.
-  hand-over         Retire your position and stop working.
+  hand-over         Retire permanently only when draining or leaving a group.
 
 Mail for sessions and people (people use --as-person)
   inbox             List notices without waiting.
@@ -48,6 +51,8 @@ General
   politburo help environment    Settings, saved state and exit codes.
   politburo help add-position   Add a worker to a running team.
 
+${LINK_RULE}
+
 Run politburo help <command> for options and examples.
 `;
 
@@ -63,6 +68,8 @@ POLITBURO_ENROLMENT_CODE   Code for enrol (otherwise standard input).
 POLITBURO_STANDING_INVITE  For join --standing. Set URL, workspace and topology.
 POLITBURO_SESSION_LINK     Session web address. Set to none to omit it.
 POLITBURO_LISTEN_WAIT      Receive timeout in ms (default ${LISTEN_WAIT_DEFAULT}).
+
+${LINK_RULE}
 
 Keep secrets out of command lines. A joined session uses its saved location
 when the environment leaves it unset. A token alone never selects person mode.
@@ -179,8 +186,7 @@ During a drain, use ack <delivery> only for mail you will handle.`,
     summary: "Print delivery id, message id and cursor for each notice. Save each cursor.",
     options: `  --once                  Exit after the first batch of notices or returns.
   --wait <ms>             Hold each request for ${LISTEN_WAIT_MIN}–${LISTEN_WAIT_MAX} ms.
-                          Default POLITBURO_LISTEN_WAIT or ${LISTEN_WAIT_DEFAULT}.
-  --as-person             Refused. Only sessions can listen.`,
+                          Default POLITBURO_LISTEN_WAIT or ${LISTEN_WAIT_DEFAULT}.`,
     warning: `Run read <delivery> --ack for each notice. Handle "returned:" with
 fetch-return. Notices can repeat on restart. Stop on exit 3.
 For "draining:" see help hand-over. For "server failing:" see help inbox.`,
@@ -323,6 +329,7 @@ export function commandUsage(command: string, options: Options): string | undefi
   const own = page.options?.split("\n") ?? [];
   lines.push(...own);
   for (const [key, description] of Object.entries(shared)) {
+    if ((command === "listen" && key === "as-person") || (command === "help" && key === "json")) continue;
     if (Object.hasOwn(options, key) && !own.some((line) => line.startsWith(`  --${key} `))) lines.push(description);
   }
   if (lines.length > 3) lines.push("");
@@ -331,4 +338,13 @@ export function commandUsage(command: string, options: Options): string | undefi
   if (page.example || page.warning) lines.push("");
   lines.push(`https://github.com/politburo/politburo/blob/main/docs/cli.md#${page.anchor ?? command}`);
   return `${lines.join("\n")}\n`;
+}
+
+/** Try one adjacent swap in a known name. Never print the supplied topic. */
+export function suggestedCommand(topic: string | undefined): string | undefined {
+  return Object.keys(pages).find(
+    (name) =>
+      name.length === topic?.length &&
+      [...name].some((letter, i) => name.slice(0, i) + name.slice(i + 1, i + 2) + letter + name.slice(i + 2) === topic),
+  );
 }

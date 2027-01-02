@@ -244,22 +244,31 @@ describe("help", () => {
     expect((await cli(["help", "fetch-return"])).stdout).toContain("came back");
   });
 
-  it.each(COMMANDS)(
-    "names in %s's help every option it parses, and on its option lines only those",
-    async (command) => {
-      const parses = Object.keys(PARSES[command] ?? {}).sort();
-      const help = (await cli([command, "--help"])).stdout;
-      const optionLines = help.split("\n").filter((line) => line.trimStart().startsWith("--"));
-      const listed = [
-        ...new Set(optionLines.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))),
-      ];
+  // The parser accepts these spellings but they cannot perform an action.
+  const omitted: Readonly<Record<string, readonly string[]>> = {
+    listen: ["as-person"], // Parsed only to explain why people cannot listen.
+    help: ["json"], // Session options select local context, but help always prints text.
+  };
 
-      expect(optionLines.map((line) => line.trim().slice(2).split(" ")[0]).sort()).toEqual(parses);
-      expect(parses.filter((name) => !new RegExp(`--${name}(?![\\w-])`).test(help))).toEqual([]);
-      expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
-      if (!parses.includes("as-person")) expect(help).not.toContain("--as-person");
-    },
-  );
+  it.each(COMMANDS)("names every usable option for %s exactly once", async (command) => {
+    const parsed = Object.keys(PARSES[command] ?? {});
+    const excluded = omitted[command] ?? [];
+    const parses = parsed.filter((name) => !excluded.includes(name)).sort();
+    const help = (await cli([command, "--help"])).stdout;
+    for (const name of excluded) {
+      expect(parsed).toContain(name);
+      expect(help).not.toContain(`--${name}`);
+    }
+    const optionLines = help.split("\n").filter((line) => line.trimStart().startsWith("--"));
+    const listed = [
+      ...new Set(optionLines.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))),
+    ];
+
+    expect(optionLines.map((line) => line.trim().slice(2).split(" ")[0]).sort()).toEqual(parses);
+    expect(parses.filter((name) => !new RegExp(`--${name}(?![\\w-])`).test(help))).toEqual([]);
+    expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
+    if (!parses.includes("as-person")) expect(help).not.toContain("--as-person");
+  });
 
   it("keeps the operational advice named by standing instructions on the command pages", async () => {
     const inbox = (await cli(["help", "inbox"])).stdout;
@@ -325,7 +334,20 @@ describe("help", () => {
       for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
       expect(ran.stdout).toContain("politburo help <command>");
       expect(ran.stdout).toContain("help environment");
-      for (const command of COMMANDS) expect(ran.stdout).toMatch(new RegExp(`^  (?:[a-z-]+, )*${command}\\b`, "m"));
+      expect(ran.stdout).toContain("Retire permanently only when draining or leaving a group.");
+      const entries = lines.filter((line) => /^ {2}[a-z-]+ {2,}/.test(line));
+      expect(entries.map((line) => line.trim().split(" ")[0]).sort()).toEqual([...COMMANDS].sort());
+      for (const entry of entries) expect(entry.trim().split(/\s+/).length).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it("gives the offline link rule where the report-in warning points", async () => {
+    for (const args of [["--help"], ["help", "environment"]]) {
+      const { stdout } = await cli(args);
+      expect(stdout).toContain("POLITBURO_SESSION_LINK");
+      expect(stdout).toContain("https://");
+      expect(stdout).toContain("2048 visible ASCII characters");
+      expect(stdout).toContain("no username, password or backslash");
     }
   });
 
@@ -464,6 +486,14 @@ it("shows only the kept session's location and pins this CLI without calling out
     fetch.mockRestore();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+it("suggests a known command for swapped letters without repeating the topic", async () => {
+  const result = await cli(["help", "sned"]);
+  expect(result.exit).toBe(EXIT.usage);
+  expect(result.stderr).toContain("Did you mean send?");
+  expect(result.stderr).not.toContain("sned");
+  expect((await cli(["help", "constructor"])).stderr).not.toContain("constructor");
 });
 
 it("lists the available topics on an unknown topic without echoing it", async () => {

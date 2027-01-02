@@ -36,7 +36,7 @@ import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
 import { addPosition } from "./add-position.ts";
-import { commandUsage, ENVIRONMENT, USAGE } from "./help.ts";
+import { commandUsage, ENVIRONMENT, suggestedCommand, USAGE } from "./help.ts";
 
 // The command line's dispatch: the first argument names the command, and the
 // rest are its options. The entry point gives the process's own streams and
@@ -204,10 +204,12 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
           return EXIT.ok;
         }
       }
+      const suggestion = topic.ok ? suggestedCommand(topic.value.argument) : undefined;
       return failUsage(io, {
         json: false,
-        message:
-          "Unknown help topic or options. Run politburo help for commands. Available topics: add-position, environment.",
+        message: suggestion
+          ? `Unknown help topic. Did you mean ${suggestion}? Run politburo help ${suggestion}.`
+          : "Unknown help topic or options. Run politburo help for commands. Available topics: add-position, environment.",
       });
     }
     case "--help":
