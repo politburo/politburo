@@ -295,3 +295,39 @@ test("the writing card keeps draft text and kind when its reference is removed",
   await expect(card.getByRole("radio", { name: "Ask for work" })).toBeChecked();
   await expect(card.getByRole("button", { name: "Remove reference" })).toHaveCount(0);
 });
+
+for (const enabled of [true, false]) {
+  test.describe(enabled ? "enhanced writing" : "plain writing", () => {
+    test.use({ javaScriptEnabled: enabled, viewport: { width: 390, height: 844 } });
+    test("phone controls stay large enough in both writing cards", async ({ page }) => {
+      for (const path of [
+        "/gallery/reply/write",
+        "/gallery/teams?workspace=shop&with=me&topology=publishing&position=proofreader&compose=write",
+      ]) {
+        await page.goto(path);
+        const card = page.locator("form.composer");
+        await expect(card.locator("textarea")).toHaveAttribute("rows", enabled ? "1" : "3");
+        const summary = card.locator("summary");
+        await summary.press("Enter");
+        const reference = card.getByLabel("Reference (optional)");
+        await reference.fill("urn:print:17");
+        for (const control of [
+          card.getByRole("radio", { name: "Inform" }),
+          card.getByRole("radio", { name: "Ask for work" }),
+          summary,
+          reference,
+          card.locator(".reply-send"),
+          ...(enabled ? [card.locator(".reply-remove"), card.locator(".reply-discard")] : []),
+        ]) {
+          const box = await control.boundingBox();
+          expect(box?.height).toBeGreaterThanOrEqual(44);
+          expect(box?.width).toBeGreaterThanOrEqual(44);
+        }
+        if (!enabled) {
+          await reference.fill("");
+          await expect(reference).toHaveValue("");
+        }
+      }
+    });
+  });
+}

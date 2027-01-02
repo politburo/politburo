@@ -93,6 +93,11 @@ for (const viewport of [
         await page.keyboard.type("urn:print:17");
         await capture("reference");
         await page.keyboard.press("Tab");
+        await expect(page.getByRole("button", { name: "Remove reference" })).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(page.getByRole("radio", { name: "Ask for work" })).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(text).toBeFocused();
         await page.keyboard.press("Tab");
         const send = page.getByRole("button", { name: "Send reply", exact: true });
         await expect(send).toBeFocused();

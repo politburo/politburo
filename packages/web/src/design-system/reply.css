@@ -19,6 +19,7 @@
   flex-shrink: 0;
 }
 .composer {
+  --write-target: var(--control-height);
   --small: max(var(--text-small), 0.8125rem);
   position: sticky;
   bottom: 0;
@@ -30,6 +31,11 @@
   max-height: 55dvh;
   overflow: auto;
   font-size: var(--small);
+}
+@media (max-width: 760px) {
+  .composer {
+    --write-target: 44px;
+  }
 }
 form.composer {
   background: var(--card);
@@ -70,7 +76,7 @@ form.composer {
   display: grid;
   place-items: center;
   flex: auto;
-  min-height: 30px;
+  min-height: var(--write-target);
   padding: 3px 9px;
   border-radius: 8px;
   color: var(--text-quiet);
@@ -114,7 +120,9 @@ form.composer {
   min-width: 0;
 }
 .reply-reference summary {
-  display: block;
+  display: flex;
+  align-items: center;
+  min-height: var(--write-target);
   list-style: none;
   padding: 7px 10px;
   cursor: pointer;
@@ -139,7 +147,8 @@ form.composer {
   background: transparent;
   border: 0;
   padding: 0;
-  width: 36px;
+  width: var(--write-target);
+  min-height: var(--write-target);
   flex: none;
   font-size: var(--heading-1);
   border-radius: 50%;
@@ -162,6 +171,7 @@ form.composer {
   padding: 8px;
 }
 .composer details input {
+  min-height: var(--write-target);
   margin-top: 4px;
   font-size: var(--text-size);
 }
@@ -239,7 +249,7 @@ form.composer {
 }
 .composer .reply-discard {
   margin-right: auto;
-  min-height: 32px;
+  min-height: var(--write-target);
   padding: 4px 0;
   border: 0;
   background: transparent;
