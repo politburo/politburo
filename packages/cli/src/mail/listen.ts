@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   issuedMailboxTokenAnswer,
   listedUnackedAnswer,
@@ -43,6 +42,7 @@ import {
   keepListener,
   LISTENER_GRACE_MS,
   LISTENER_REARM_MS,
+  listenerId,
   readListener,
   removeListener,
 } from "../state/kept-listener.ts";
@@ -225,6 +225,7 @@ class Listener {
     },
   ) {
     this.#io = io;
+    this.#id = listenerId(io.env);
     this.#session = given.session;
     this.#state = given.session.state;
     this.#wait = given.wait;
@@ -233,7 +234,7 @@ class Listener {
   }
 
   // This run's own id, so it takes away only the file it kept (#255).
-  readonly #id = randomUUID();
+  readonly #id: string;
   // Whether a file of this run's promise could not be kept: told once. Each
   // later promise is still tried, since a passing fault such as a full disk
   // would otherwise leave the last promise kept to run out under a listener

@@ -35,7 +35,7 @@ Tell a new builder what it may do on GitHub. In the [team move](https://github.c
 
 > For assigned work, you may push to your own branch, open and update pull requests, comment on issues and pull requests, and reply to reviews. Resolve your own threads as your role allows under the [review rules](build-loop.md). Do not merge, deploy, publish packages or releases, or print or share secrets.
 
-1. For a [planned move](#move-a-position-to-another-harness), run the prompt's `politburo join -` first. The invite supplies the server and workspace that `status` would otherwise need. For an existing sign-in or a standing invite, run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing` only for a free position or one last joined through that standing invite or its chain. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
+1. For a [planned move](#move-a-position-to-another-harness), run the prompt's `politburo join -` first. The invite supplies the server and workspace that `status` would otherwise need. For an existing sign-in or a standing invite, run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing` only for a free position or one last joined through that standing invite or its chain. If the expected session is kept, run `politburo join --again` to read its instructions. If the CLI recognises this conversation’s listener, follow [the return steps](#pause-and-come-back). If it reports another session at work, leave that position alone. A stop or replacement still means stop. A configuration error needs fixing before you proceed.
 2. Check the position and generation. Read the charter and standing instructions printed at join. If the position differs from the one you expected, check with the lead before resuming earlier work.
 3. Run `politburo inbox --all` to look back from the beginning, even if a previous listener advanced the cursor. Check the team's issue or pull request before repeating work.
 4. Handle waiting mail, then run `politburo listen --once`. It can print several notices before exiting. Handle the whole batch and run it again while the turn lasts.
@@ -70,11 +70,15 @@ Unfinished mail addressed to the position follows it. The server schedules unfin
 
 Before every wait and before ending the turn, commit and push your work to your branch. Leave the branch, commit, checks and next step on the issue or draft pull request. The machine may disappear while you wait. A local commit alone can disappear with it.
 
+**When a cloud machine’s lease expires**, wait until the machine is available again, then prompt the same conversation once to resume. It checks `politburo status`, rejoins as in step 1 and reads `politburo inbox --all` before continuing.
+
+**When this conversation’s listener is still running**, the CLI names its process. If you can still read the output, keep it and skip the new listener in step 4. Otherwise verify that the named process is still your listener, end only that process and wait for it to exit. Then arm one new listener. Never leave two running. If the CLI cannot match the conversation, including with an older listener file, follow the refusal. A shared home alone does not show that the listener is yours.
+
 **If the sign-in from a planned move was lost**, ask the owner for another `issue-code` invite for the same position and [repeat the move](#move-a-position-to-another-harness). A standing invite cannot reclaim a position held by a session that joined with a one-time code, however long it has been silent.
 
 To resume with a standing invite, a person can write “Check your Politburo status, join by standing invite if no session is kept, check the inbox and continue the loop.” Start at step 1 even in the same conversation. If the checkout was lost, recover the pushed branch and compare it with the last update on the issue.
 
-After a wipe, a standing invite can reclaim a silent position last joined through that invite or one it replaced once the 15-minute presence window has passed. If refused with a retry time, wait until that time and try again. If no time is given, follow the reason in the refusal. A conversation id helps the server [choose a position](design/standing-invites.md#which-position-a-join-takes). It cannot reserve one. An invite covering several positions can give you a different one.
+After a wipe, a standing invite can reclaim a silent position last joined through that invite or one it replaced once the 15-minute presence window has passed. If refused with a retry time, wait until that time and retry on your own without another prompt. If no time is given, follow the reason in the refusal. A conversation id helps the server [choose a position](design/standing-invites.md#which-position-a-join-takes). It cannot reserve one. An invite covering several positions can give you a different one.
 
 Silence alone does not end the old session. When a new generation takes its place, the [same mail rules](#move-a-position-to-another-harness) apply.
 

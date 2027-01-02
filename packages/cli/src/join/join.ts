@@ -24,12 +24,13 @@ import {
 } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import { HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
+import { HOOK_OUTPUT_MAX, listenerHere } from "../hook/hook.ts";
 import {
   atWorkParagraph,
   charterAgain,
   claimedHomeLine,
   listenerCommand,
+  ownListenerLine,
   positionName,
   replacedLines,
   reportInMailLine,
@@ -325,6 +326,7 @@ async function printJoined(
   // tell, so it is told both. A session told it was replaced is told nothing
   // of the home, as a session start is not (22 Dec 2026, #192).
   const homeLine =
+    redeemed.ownListener === undefined &&
     held.ok &&
     held.value.server === state.server &&
     held.value.position === state.position &&
@@ -342,12 +344,13 @@ async function printJoined(
     home,
     state,
     opening: { kind: "joined", mail: answer.mail },
+    ownListener: redeemed.ownListener,
   });
   const printed = await printAnswer(io, {
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${positionName(state)}, and its state was kept: ${joinAgain(io.cli, { by, rerun, position: state.position })}.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: ${joinAgain(io.cli, { by, rerun, position: state.position, ownListener: redeemed.ownListener !== undefined })}.`,
       fields: { position: state.position },
     },
   });
@@ -425,12 +428,12 @@ function joinAgain(
     readonly by: "invite" | "standing";
     readonly rerun: "given_back" | "not_promised";
     readonly position: string;
+    readonly ownListener: boolean;
   },
 ): string {
-  if (given.by === "invite")
-    return `run ${cli} join again with the same invite to print what it says, which gives this session back with a new binding claim`;
-  if (given.rerun === "given_back")
-    return `run \`${cli} join --standing\` again to print what it says, which gives this session back with a new binding claim`;
+  const recovery = given.ownListener ? "" : ", which gives this session back with a new binding claim";
+  if (given.by === "invite") return `run ${cli} join again with the same invite to print what it says${recovery}`;
+  if (given.rerun === "given_back") return `run \`${cli} join --standing\` again to print what it says${recovery}`;
   return `run \`${sessionCommand(cli, "join --again", given.position)}\` to print what it says`;
 }
 
@@ -530,10 +533,9 @@ function differs(name: string, what: string): string {
  * the position is bound or not, and the run prints `atWorkParagraph` alone and
  * ends as a refusal, since the texts it prints otherwise would have the reader
  * arm a listener in the place of the one at work (25 Dec 2026, #380 reopened).
- * The session at work may be this one, after a compaction or a binding claim
- * that lapsed before a hook took it, which the CLI cannot tell from another,
- * so the paragraph says how the reader can, and that the option prints its
- * texts again. A stop kept for the state still
+ * A matching harness and conversation identify this session's own listener.
+ * Then print the texts without a claim or a second listener (#736).
+ * A stop kept for the state still
  * wins, and nothing is claimed; so does a claim that still waits for its hook,
  * which is left as it is. Those two end with 0, as a bind
  * does: nothing failed, and its text says what to do. Two runs for one
@@ -561,9 +563,17 @@ async function printAgain(
     const asked = await askOpened(io, session.value);
     if (asked !== "asked") return asked;
   }
-  const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
+  const listener = given.take ? undefined : await listenerHere(io, home, state);
+  const text = await joinedText(io.cli, {
+    server,
+    home,
+    state,
+    opening: { kind: "again" },
+    ownListener: listener?.own,
+  });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
-  if (!given.take && given.own === true && (await listenerRuns(io, home, state))) {
+  if (listener?.own !== undefined) return printAnswer(io, { text, json: false });
+  if (given.own === true && listener) {
     // A prompt that joins at each turn's start costs one call and no seat, and the session goes on (#483's design):
     // it is joined, and its listener runs, so nothing is to be armed or bound.
     return printAnswer(io, {
@@ -571,9 +581,8 @@ async function printAgain(
       json: false,
     });
   }
-  if (!given.take && (await listenerRuns(io, home, state))) {
-    // The paragraph alone, as a refusal: the CLI knows only that a listener runs for the state and whether a
-    // binding is kept, not whose the listener is, and the texts would have the reader arm one in its place.
+  if (listener) {
+    // Without a match the texts would have the reader arm a listener in another session's place.
     io.stderr(
       `${atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: await readBinding(home, state) })}\n`,
     );
@@ -662,6 +671,7 @@ async function joinedText(
     readonly home: string;
     readonly state: SessionState;
     readonly opening: Opening;
+    readonly ownListener?: number | undefined;
   },
 ): Promise<string> {
   const { server, home, state, opening } = given;
@@ -683,7 +693,9 @@ async function joinedText(
     visibleLine(
       `It is position ${positionName(state)}: role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
-    `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool, once you have read and acked each notice listed below.`,
+    given.ownListener !== undefined
+      ? ownListenerLine(cli, state.position, given.ownListener)
+      : `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool, once you have read and acked each notice listed below.`,
     "",
     // The mail comes after the standing instructions: up to a page of notices
     // could otherwise push them past what an agent's tool shows.

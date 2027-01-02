@@ -638,6 +638,107 @@ describe("enrol's endings", () => {
     );
   });
 
+  it.each(["same", "different", "missing", "legacy", "other harness", "invalid"])(
+    "recognises only the returning conversation with its listed listener (%s)",
+    async (kind) => {
+      const { world, positionOf, issue } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      const code = await issue("payments/lead");
+      const first = kind === "invalid" ? "invalid id" : "synthetic-returning-thread";
+      const next = kind === "different" ? "synthetic-other-thread" : first;
+      const env: Record<string, string> = { POLITBURO_ENROLMENT_CODE: code };
+      if (kind !== "missing") env[kind === "other harness" ? "POLITBURO_HARNESS_ID" : "CODEX_THREAD_ID"] = next;
+      expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+      stateOf("acme", lead);
+      const file = join(home, "sessions", "acme", `${lead}.listener.json`);
+      await world.post(
+        "send",
+        {
+          commandId: commandId("send"),
+          topology: "build",
+          to: { kind: "position", position: lead },
+          kind: "direct",
+          body: "Wake",
+        },
+        ADA,
+      );
+      // Capture the actual promise while the loopback receives, then replay it
+      // while this same process is still listed. A listener with no id writes the legacy form.
+      let listening = "";
+      interceptions.push(() => {
+        if (existsSync(file)) listening = readFileSync(file, "utf8");
+        return undefined;
+      });
+      const listened = await cli(["listen", "--once"], { env: kind === "legacy" ? {} : { CODEX_THREAD_ID: first } });
+      interceptions.length = 0;
+      expect(listened.exit).toBe(EXIT.ok);
+      expect(JSON.parse(listening).state).toBe("listening");
+      writeFileSync(file, listening);
+      const status = await cli(["status"], { env });
+      const again = await cli(["join", "--again"], { env });
+      const report = await cli(["enrol"], { env });
+      const machineStatus = await cli(["status", "--json"], { env });
+      const machineReport = await cli(["enrol", "--json"], { env });
+      const own = kind === "same";
+      expect(status.exit).toBe(EXIT.ok);
+      expect.soft(status.stdout.includes("a session takes its mail")).toBe(!own);
+      expect.soft(JSON.parse(machineStatus.stdout).atWork === true).toBe(!own);
+      for (const result of [again, report, machineReport]) expect.soft(result.exit).toBe(own ? EXIT.ok : EXIT.refused);
+      for (const result of [listened, status, again, report, machineStatus, machineReport]) {
+        const text = result.stdout + result.stderr;
+        expect(text.includes(first) || text.includes(next)).toBe(false);
+      }
+      if (own) {
+        for (const result of [status, again, report]) {
+          expect(result.stdout.includes(`listener process ${process.pid}`)).toBe(true);
+          expect(result.stdout.includes("Now arm the listener")).toBe(false);
+        }
+        expect.soft(status.stdout.includes("a binding claim waits")).toBe(true);
+        expect.soft(status.stdout.includes("after this listener exits and any pending claim lapses")).toBe(true);
+        expect.soft(status.stdout.includes("--take-from-session-at-work")).toBe(false);
+        expect(again.stdout.includes("Standing instructions")).toBe(true);
+        expect(JSON.parse(machineReport.stderr).ownListener).toBe(process.pid);
+        expect(again.stdout.includes("binding claim")).toBe(false);
+        expect(report.stdout.includes("binding claim")).toBe(false);
+        expect(JSON.parse(machineStatus.stdout).ownListener).toBe(process.pid);
+        // An enrol-only home does not remember the server named by flags.
+        const flags = ["enrol", "--url", server.url, "--workspace", "acme"];
+        const bare = { ...env, POLITBURO_URL: "", POLITBURO_WORKSPACE: "" };
+        const lost = await cli(flags, { env: bare, outputClosed: true });
+        expect(lost.exit).toBe(EXIT.fault);
+        expect.soft(lost.stderr).toContain("same code and options");
+        expect.soft(lost.stderr).not.toContain("new binding claim");
+        const retry = await cli(flags, { env: bare });
+        expect(retry.exit).toBe(EXIT.ok);
+        expect.soft(retry.stdout).not.toContain("binding claim");
+        expect.soft(retry.stdout).toContain("set POLITBURO_URL and POLITBURO_WORKSPACE");
+        const command = /`politburo (join --again --position [^`]+)`/.exec(retry.stdout)?.[1];
+        if (!command) throw new Error("Missing return command");
+        const read = await cli(command.split(" "), {
+          env: { ...bare, POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" },
+        });
+        expect(read.exit).toBe(EXIT.ok);
+        expect(read.stdout.includes("Standing instructions")).toBe(true);
+        for (const result of [lost, retry, read]) expect((result.stdout + result.stderr).includes(first)).toBe(false);
+      } else {
+        expect(JSON.parse(machineReport.stderr).error.code).toBe("session_at_work");
+      }
+      expect(readFileSync(file, "utf8") === listening).toBe(true);
+      if (own) {
+        const claim = join(home, "sessions", "acme", `${lead}.binding-claim.json`);
+        rmSync(claim);
+        const unbound = await cli(["status"], { env });
+        expect.soft(unbound.stdout.includes("bound to no session")).toBe(true);
+        expect.soft(unbound.stdout.includes("after this listener exits")).toBe(true);
+        expect(existsSync(claim)).toBe(false);
+        rmSync(file);
+        const recovered = await cli(["join", "--again"], { env });
+        expect(recovered.exit).toBe(EXIT.ok);
+        expect(existsSync(claim)).toBe(true);
+      }
+    },
+  );
+
   it("ends as a refusal, printing the paragraph alone and keeping no claim, when the same code gives back a session whose listener runs here, in text and JSON (#380 reopened)", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");

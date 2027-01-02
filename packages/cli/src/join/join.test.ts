@@ -46,7 +46,7 @@ import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { BINDING_CLAIM_LIFETIME_MS } from "../state/kept-binding.ts";
 import { readJoined } from "../state/kept-join.ts";
-import { LISTENER_REARM_MS } from "../state/kept-listener.ts";
+import { LISTENER_REARM_MS, listenerId } from "../state/kept-listener.ts";
 
 // `politburo join` run in-process against the core over real HTTP on the
 // loopback, with the fake host behind it. Each test issues codes through the
@@ -771,6 +771,37 @@ describe("join", () => {
     expect([otherGeneration.exit, otherGeneration.stdout]).toEqual([EXIT.ok, unbound]);
     expect(JSON.parse(otherJson.stdout)).toMatchObject({ binding: "unbound" });
     expect([none.exit, none.stdout]).toEqual([EXIT.ok, unbound]);
+  });
+
+  it("does not promise a new claim after a repeated join loses its output with its own listener", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+    const env = { CODEX_THREAD_ID: "synthetic-join-return" };
+    expect((await cli(["join", text], { env })).exit).toBe(EXIT.ok);
+    const kept = stateOf(lead);
+    writeFileSync(
+      join(home, "sessions", "acme", `${lead}.listener.json`),
+      JSON.stringify({
+        format: 1,
+        server: kept.server,
+        workspace: "acme",
+        position: lead,
+        generation: kept.generation,
+        id: listenerId(env),
+        until: 70_000,
+        machine: thisMachine().name,
+        process: process.pid,
+        state: "listening",
+      }),
+    );
+    const lost = await cli(["join", text], { env, outputClosed: true });
+    expect(lost.exit).toBe(EXIT.fault);
+    expect.soft(lost.stderr).not.toContain("new binding claim");
+    const again = await cli(["join", text], { env });
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout.includes(`listener process ${process.pid}`)).toBe(true);
+    expect(again.stdout.includes("binding claim")).toBe(false);
   });
 
   it("has status tell a position bound to no session, whose listener runs here, the paragraph first, and a claim still waiting its causes after it (#380 reopened)", async () => {

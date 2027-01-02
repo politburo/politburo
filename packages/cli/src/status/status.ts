@@ -2,8 +2,8 @@ import { unreachable, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { listenerRuns } from "../hook/hook.ts";
-import { atWorkParagraph, replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
+import { listenerHere } from "../hook/hook.ts";
+import { atWorkParagraph, ownListenerLine, replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { joinedElsewhere, positionNamed, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
@@ -122,7 +122,8 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   // again (second review), and so does the line of a position bound to no session, which says the output must be
   // neither redirected nor cut; each names the option only where the paragraph would let the session take it (third
   // review).
-  const atWork = binding !== "bound" && (await listenerRuns(io, home, state));
+  const listener = await listenerHere(io, home, state);
+  const atWork = binding !== "bound" && listener !== undefined && listener.own === undefined;
   const again = sessionCommand(io.cli, "join --again", state.position);
   const taking = sessionCommand(io.cli, "join --again --take-from-session-at-work", state.position);
   io.stdout(
@@ -139,14 +140,20 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
           generation: state.generation,
           binding,
           ...(atWork ? { atWork: true } : {}),
+          ...(listener?.own === undefined ? {} : { ownListener: listener.own }),
         })}\n`
       : `${enrolled}\n${
-          atWork
+          listener?.own !== undefined
             ? [
-                atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: undefined }),
-                bindingLine(binding, { again: taking, rerun: "taking" }),
+                ownListenerLine(io.cli, state.position, listener.own),
+                bindingLine(binding, { again, rerun: "after" }),
               ].join("\n")
-            : bindingLine(binding, { again, rerun: "plain" })
+            : atWork
+              ? [
+                  atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: undefined }),
+                  bindingLine(binding, { again: taking, rerun: "taking" }),
+                ].join("\n")
+              : bindingLine(binding, { again, rerun: "plain" })
         }\n`,
   );
   return EXIT.ok;
@@ -158,22 +165,25 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
  * `--take-from-session-at-work`. `rerun` says how a join or enrol run again is
  * named: `taking` adds the option, for a session at work, whose report-in run
  * again without it binds nothing, and runs it only where the paragraph lets
- * the session take the position.
+ * the session take the position. A matched listener keeps reading without a new claim,
+ * so "after" defers binding recovery until it exits.
  */
 function bindingLine(
   binding: BindingStanding,
-  given: { readonly again: string; readonly rerun: "plain" | "taking" },
+  given: { readonly again: string; readonly rerun: "plain" | "taking" | "after" },
 ): string {
   const { again } = given;
   // The paragraph above lets a session take the position only when it is the session at work or its person says so.
   const when =
     given.rerun === "taking"
       ? "if this session is the one at work, as the paragraph above says how to tell, or your person says to take the position from the session at work, "
-      : "";
+      : given.rerun === "after"
+        ? "after this listener exits and any pending claim lapses, "
+        : "";
   const sameAgain =
     given.rerun === "taking"
       ? `${when}run the same join or enrol again, adding \`--take-from-session-at-work\`, as a tool call of this session`
-      : "run the same join or enrol again as a tool call of this session";
+      : `${when}run the same join or enrol again as a tool call of this session`;
   // A hook that ran and found no claim in its call's own output binds nothing, and so do the lines init 0.1.0 and
   // 0.2.0 wrote, which read no output at all: every cause is named. Plain init below a repository's top writes at
   // the top, whose hooks a session in that folder does not run, so --here is named for every folder but the top.

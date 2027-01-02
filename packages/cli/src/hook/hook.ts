@@ -48,6 +48,7 @@ import {
   readListenerKept,
   readListenerTold,
   removeListenerTold,
+  sameConversation,
 } from "../state/kept-listener.ts";
 import { retiredFor } from "../state/kept-retirement.ts";
 import {
@@ -1133,7 +1134,8 @@ function stopHeldReason(cli: string, named: NamedPosition): string {
  * `join --again`, binds nothing without `--take-from-session-at-work`;
  * `status`, and a start, for a position not bound to the session asking,
  * print the at-work paragraph; and a cleared start is offered no position
- * back (25 Dec 2026, #380 reopened). A listener that ended, lapsed, ran
+ * back (25 Dec 2026, #380 reopened). Explicit commands use listenerHere
+ * to recognise their own run without rebinding (#736). A listener that ended, lapsed, ran
  * elsewhere or whose process is gone runs for none of them.
  */
 export async function listenerRuns(
@@ -1141,15 +1143,35 @@ export async function listenerRuns(
   home: string,
   state: SessionState,
 ): Promise<boolean> {
+  return (await runningListener(io, home, state)) !== undefined;
+}
+
+async function runningListener(
+  io: Pick<Io, "machine" | "now">,
+  home: string,
+  state: SessionState,
+): Promise<KeptListener | undefined> {
   const listener = await readListener(home, state);
-  return (
-    listener !== undefined &&
+  return listener !== undefined &&
     listener.state === "listening" &&
     listener.machine !== "" &&
     listener.machine === io.machine.name &&
     io.now() <= listener.until &&
     io.machine.running(listener.process) === "running"
-  );
+    ? listener
+    : undefined;
+}
+
+// Only explicit commands recognise a returning conversation. Hooks still
+// count every live listener, including during a cleared start.
+export async function listenerHere(
+  io: Pick<Io, "machine" | "now" | "env">,
+  home: string,
+  state: SessionState,
+): Promise<{ readonly own: number | undefined } | undefined> {
+  const listener = await runningListener(io, home, state);
+  if (!listener) return undefined;
+  return { own: sameConversation(listener, io.env) ? listener.process : undefined };
 }
 
 /**

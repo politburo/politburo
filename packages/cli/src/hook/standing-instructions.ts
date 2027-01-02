@@ -103,6 +103,10 @@ export function listenerCommand(cli: string, position?: string): string {
   return sessionCommand(cli, "listen", position);
 }
 
+export function ownListenerLine(cli: string, position: string, pid: number): string {
+  return `This conversation already has listener process ${pid}. If you can still read its output, keep it. Otherwise verify that process is still your listener, end only that process and wait for it to exit before arming a new one. Never run two. To read the standing instructions again, run \`${sessionCommand(cli, "join --again", position)}\`.`;
+}
+
 /**
  * What is true of a home's position while no session is bound to it: any
  * session sharing the home may be acting as it, and nothing in the home tells
@@ -181,7 +185,7 @@ export function atWorkParagraph(
     via === "join"
       ? ` A session that joined by a role invite to take a position of its own needs a home of its own: set POLITBURO_HOME to a folder no other session uses, and keep it set for that session's later commands and its hooks, which read the home from the environment, then join with the invite again.`
       : "";
-  return `Politburo: ${opening}${body}${ownHome}`;
+  return `Politburo: ${opening}${body}${ownHome} Without hooks or a monitor, do not assume the running process is yours. Leave the position to the session at work unless your person confirms otherwise.`;
 }
 
 /**
