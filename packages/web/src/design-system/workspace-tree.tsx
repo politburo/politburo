@@ -16,7 +16,6 @@ export type TreeSend = {
 };
 type Thread = {
   send?: TreeSend & { numbered: boolean; closed: boolean };
-  heardAgo?: string;
   title: string;
   branch: string;
   toggle: { included: boolean; href: string } | undefined;
@@ -45,6 +44,7 @@ export type Row = {
   unfinished: number | undefined;
   asked: string;
   heard: string;
+  heardAgo?: string;
   drain: string | undefined;
   retired: boolean;
   selected: boolean;
@@ -311,6 +311,11 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
     </section>
   );
 }
+export function positionStatus(row: Row): string {
+  if (!row.held) return row.state;
+  return row.heardAgo ? `${row.listening} · last heard ${row.heardAgo}` : row.listening;
+}
+
 function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): JSX.Element {
   return (
     <div class="tree-history mail-detail">
@@ -331,18 +336,7 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
               t.title
             )}
           </h2>
-          {row && (
-            <div class="thread-scope">
-              {!row.held ? (
-                row.state
-              ) : (
-                <>
-                  {row.listening}
-                  {t.heardAgo && ` · last heard ${t.heardAgo}`}
-                </>
-              )}
-            </div>
-          )}
+          {row && <div class="thread-scope">{positionStatus(row)}</div>}
         </div>
         {row && (
           <a

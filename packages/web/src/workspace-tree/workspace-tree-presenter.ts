@@ -33,6 +33,13 @@ function warning(p: TreePosition, at: number) {
   if (minutes >= 60) return `${Math.floor(minutes / 60)}h`;
   return minutes ? `${minutes}m` : "<1m";
 }
+function elapsed(at: number, heard: number): string {
+  const seconds = Math.max(0, Math.floor((at - heard) / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
 function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
   const index = t.roles.findIndex((role) => role.name === p.role);
   const role = t.roles[index];
@@ -71,6 +78,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     unread: p.unread,
     unfinished: p.takenUnfinished,
     asked: p.state === "retired" ? "Unavailable" : p.lastAskedAt === undefined ? "Never asked" : time(p.lastAskedAt),
+    ...(p.lastHeardAt === undefined ? {} : { heardAgo: elapsed(view.tree.at, p.lastHeardAt) }),
     heard: p.state === "retired" ? "Unavailable" : p.lastHeardAt === undefined ? "Never heard" : time(p.lastHeardAt),
     drain: p.drainEndsBy === undefined ? undefined : time(p.drainEndsBy),
     retired: p.retiredIn !== undefined,
@@ -158,10 +166,6 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
   const { entries, older, searchedThrough } = conversation;
   if (!entries.length && older && searchedThrough === undefined) throw new Error("Missing search time");
   const { team, topology } = scope;
-  const heard =
-    selected &&
-    tree.topologies.find((t) => t.name === topology)?.positions.find((p) => p.id === selected.id)?.lastHeardAt;
-  const seconds = heard === undefined ? undefined : Math.max(0, Math.floor((tree.at - heard) / 1000));
   const label = selected?.path ?? (team ? `${topology} / ${team.path}` : (topology ?? workspace));
   const subject = selected ? "this position" : team ? "this team" : topology ? "this topology" : "this workspace";
   const today = new Date(tree.at).toISOString().slice(0, 10);
@@ -174,18 +178,6 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
       view.send.form?.state === "pending" ||
       (!view.send.form && (view.send.recovery || view.send.unconfirmed)))
       ? { send: { ...view.send, numbered: view.address === "position", closed: tree.closedAt !== undefined } }
-      : {}),
-    ...(seconds !== undefined && selected?.held
-      ? {
-          heardAgo:
-            seconds < 60
-              ? `${seconds} s ago`
-              : seconds < 3600
-                ? `${Math.floor(seconds / 60)} min ago`
-                : seconds < 86400
-                  ? `${Math.floor(seconds / 3600)} h ago`
-                  : `${Math.floor(seconds / 86400)} d ago`,
-        }
       : {}),
     title: visibleLine(label),
     branch: team ? `${topology}/${team.path}` : (topology ?? ""),
