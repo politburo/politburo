@@ -386,3 +386,18 @@ function lapseOf(columns: {
   }
   return { lapse: askedAt === null ? { generation } : { generation, askedAt } };
 }
+
+/** Unlike the CLI list, the tree keeps earlier retirements when a key is reused. */
+export async function treePositionPage(
+  tx: StorageTransaction,
+  topology: TopologyName,
+  after: number,
+): Promise<PositionListPage> {
+  checkPage(after, POSITION_LIST_PAGE_MAX);
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM position_list WHERE topology = ? AND sequence > ? ORDER BY sequence LIMIT ?`,
+    [topology, after, POSITION_LIST_PAGE_MAX + 1],
+  );
+  const entries = rows.slice(0, POSITION_LIST_PAGE_MAX).map(parseRow);
+  return { entries, next: entries.at(-1)?.cursor ?? after, more: rows.length > POSITION_LIST_PAGE_MAX };
+}
