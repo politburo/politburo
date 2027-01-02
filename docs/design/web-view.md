@@ -156,7 +156,7 @@ A presenter includes Reply or End session when the answer allows it. It never in
 
 The [immutable Inbox](../decisions/634-inbox.md) combines one request’s fresh answers with its filter, starting cursors, candidate sources and initial report status. The reader gives this model to the presenter through its page projection. The model names a gap only for a hint for this viewer or a previous admission in this browser session. An unchecked name stays hidden but still prevents complete coverage. A refusal removes the name, count, mail, selection and cursor. Only settled reports with no gaps give a total for “Known workspaces”, including zero for an empty scope. Otherwise show the subtotal from every answering workspace, including unread mail beyond the page cut. Even zero is a subtotal. Without an answer during incomplete coverage, omit the number and say “Couldn’t load mail”. Help explains the subtotal. The separate notice about older unlisted workspaces belongs in Help for the server owner alone.
 
-**Retry across requests.** Carry the filter and each workspace’s starting cursor for this page. Keep discovery progress on the host as above. Retry gets two consecutive five-second budgets in place of the usual one. First reread the workspaces that answered last time. Then try unstarted workspaces before revisiting failures. Neither group spends the other’s time. Keep the limit of four concurrent reads and two seconds per read throughout. Recheck scope and access and build the page from fresh answers. Never accept rows or counts from the browser.
+**Retry across requests.** Carry the filter and each workspace’s starting cursor for this page. Keep discovery progress on the host as above. Retry gets two consecutive five-second budgets in place of the usual one. First reread the workspaces that answered last time. Then try unstarted workspaces before revisiting failures. Neither group spends the other’s time. Keep the limit of four concurrent reads and two seconds per read throughout. Recheck scope and access and build the page from fresh answers. Never accept unsigned rows or counts from the browser. The [signed snapshot](../decisions/635-signed-page.md) carries only the server’s own keys and counts.
 
 Test two requests with four workspaces that answer in one and a half seconds each and eight that time out. On Retry the eight timeouts alone take four seconds. Verify that all four responding workspaces still contribute their rows and counts and coverage stays incomplete. Repeat with one refusal and one recovery between requests. Drop the refused workspace and include the recovered one once.
 
@@ -289,9 +289,9 @@ After a lost answer say **Send unconfirmed**. Keep the submitted text, id and se
 
 Use the same [hibernating WebSocket transport](runtime-and-deployment.md) as waiting receives, with a separate subscription for pages. A page never counts as session presence, takes over a hold or calls receive. Cap browser subscriptions separately so they cannot displace session waits. Keep only a subscription id, scope and expiry in the socket attachment. No open transaction, timer, heartbeat or periodic request keeps the workspace awake.
 
-Check access before routing even a hint. A workspace hint triggers an ordinary HTTP read of that workspace alone, with fresh checks. The [combined inbox](#where-a-rule-belongs) takes the later answer and recomputes the page. Keep a snapshot of the other answers in the host’s page cache, a separate storage object per browser session. Key each tab’s snapshot by an opaque page id. Only page requests and session cleanup use it. No workspace writes to it on a delivery. Use persistent storage so eviction loses no state. Bind the id to the viewer’s session, filter and page. Store only workspace and delivery ids, sort keys, cursors, coverage and unread totals. Keep message text out of the cache.
+Check access before routing even a hint. A workspace hint triggers a same-origin POST with fresh checks for that workspace alone. The tab returns its [signed snapshot](../decisions/635-signed-page.md) in the body. Bind it to the current session, person, filter and page. Keep the keys of the visible rows and at most the next 50, one entry per admitted workspace, starting cursors, coverage, sort keys and unread totals. No message text. An old valid value can show the same viewer an older count until refresh. Number answers and reject superseded requests even at the same revision.
 
-Keep the snapshot for the life of the browser session unless the page releases it sooner. A quiet visible page makes no requests. A short timeout would turn its next hint into a read of every workspace. Check session validity on each read. On sign-out clear the session’s object for all tabs together. Delete abandoned records by alarm on session expiry. Drop a workspace’s part immediately on refusal. Return only the change for the checked workspace. Never use the snapshot to grant access or serve another page. On expiry require sign-in. If the scope changes, rebuild the page with fresh checks. Test two tabs after an hour of silence and eviction of the object from memory. One hint in one tab must read just that workspace. Sign out and verify both snapshots disappear.
+The tab keeps the value through silence and object eviction. No storage object or expiry alarm is needed. A quiet page makes no requests. Check the session again on every read. After sign-out or expiry require sign-in. A refusal removes that workspace immediately. A change of scope requires fresh checked answers. When omitted rows prevent a proved page, show the proved prefix, “Coverage incomplete” and Refresh. Keep Older behind any undisplayed row. Never read all workspaces automatically on a hint. A value over 32,000 bytes requires ordinary refresh. These checks run in the model and local harness. The browser does not connect yet.
 
 Coalesce hints during a read and read again if one arrived after the snapshot. Discard superseded responses. On a definite refusal clear protected content. Close on expiry at next use, sign-out or lost access.
 
@@ -300,6 +300,36 @@ Coalesce hints during a read and read again if one arrived after the snapshot. D
 Follow arrivals only at the foot of the conversation. Otherwise show **New messages** and keep the reader's place. Preserve focus, scroll and unsent text on Back. Never replace a focused composer or an open review. Signal that the selection needs checking and revalidate before sending.
 
 Measure an idle workspace with zero, one and ten open pages over equal intervals. Compare object activations, awake duration, requests, storage operations and socket traffic against a waiting listener alone. Require sleep after idle, no recurring work from a quiet page and one successful refresh after eviction and a new delivery. Repeat with a burst and a disconnected tab. Record the counts before enabling live updates.
+
+### Signed page lifetime
+
+Authenticate the current browser session before signing or opening a value. Use the existing form proof key under a separate purpose. Bind the exact filter and starting cursors, the person, the tab’s page id and the payload. Send the value in the body of a same-origin POST. Never include it in an address. Refuse an invalid value or a changed scope and offer an ordinary checked refresh. A snapshot grants no authority to read, subscribe or act.
+
+Signing leaves the payload readable. Only admitted answers can supply workspace names. A pending name makes coverage incomplete without identifying the missing workspace. Keep a workspace’s starting cursor, cursor scope, unread count and one truncation flag. Keep the displayed keys and at most the next 50 delivery keys in inbox order, each with a workspace index, delivery id, timestamp and sequence. The first 50 are the most the page can show. A prefix length records how many still have text on the page. Never include message text, people, selection, topology names, raw discovery results, session ids or form data.
+
+Sign-out and expiry end use of all tabs on the next session check. Nothing needs cleanup on the server. An old valid value can show its own reader a stale count until the next refresh. The server cannot detect replay without keeping state. Each tab serialises reads, coalesces pending hints by workspace and accepts only the active request’s next revision. A cancelled request and its retry may start at the same revision, so matching the number alone would accept a late answer.
+
+### What if rows disappear?
+
+The [gap ruling](https://github.com/politburo/politburo/issues/635#issuecomment-8291993747) covers a page where A supplies the visible 50, B supplies the next 50 and C has older rows. Losing A removes its rows, unread count and cursor immediately. The keys prove B’s order but the tab lacks B’s text. Offer Refresh. Losing B too leaves no keys and C’s truncation flag. Show “Coverage incomplete” with Refresh. Never present an empty inbox in that case.
+
+When a workspace says it has more, the next row could immediately follow its last supplied key. Stop at the earliest such boundary, including for a source returning fewer than 50 entries. An empty partial answer proves no prefix. Recalculate the bound of 50 unseen keys after every replacement.
+
+Carry the validated starts for known timeouts separately in navigation. The reader supplies the known timeout names, never an unchecked browser list. The snapshot omits those names. If the reader cannot supply the set on an incomplete page with starting cursors, withhold Older and offer a checked Refresh.
+
+After replacing one answer, if another workspace has omitted keys, the last retained key bounds the proven prefix. An older fresh row cannot pass an unknown one. Keep only the provable rows. When 50 keys remain proved, truncation alone does not raise a warning. Older advances only through rows actually shown. If none were shown it cannot advance. Only the person’s explicit Refresh reads the other workspaces.
+
+### Signed page size and checks
+
+[Measured wire lengths](https://github.com/politburo/politburo/issues/635#issuecomment-8292141820) include base64url encoding, the separator and the proof. The [fixture](../../packages/host-cloudflare/src/browser-inbox/page-snapshot.test.ts) uses 64-character names, ids and cursor scopes, maximum-width integers, a boundary in every workspace and the widest row indexes. At 50 workspaces, the ten with single-digit indexes have no rows. This also makes every flag the wider JSON value, false.
+
+| Workspaces | Keys | Bytes |
+| ---: | ---: | ---: |
+| 1 | 50 | 7,435 |
+| 5 | 100 | 15,536 |
+| 50 | 100 | 27,309 |
+
+Decline a value over 32,000 bytes on either side. Fall back to an ordinary refresh. A hundred-workspace fixture checks that path. To repeat the real hour of silence and directory eviction with two tabs, run `POLITBURO_PAGE_SAMPLE=hour pnpm exec vitest run page-snapshot.test.ts -t 'resumes two'`. The ordinary test omits only the hour of waiting.
 
 ## Push notifications
 
