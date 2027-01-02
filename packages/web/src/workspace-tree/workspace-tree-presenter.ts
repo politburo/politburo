@@ -40,7 +40,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     colour: index < 0 ? 0 : 1 + (index % 8),
     state,
     grants:
-      p.state === "retired"
+      p.state === "retired" || p.state === "draining"
         ? []
         : (role?.grants
             .filter((g) => g.may === "direct")
@@ -51,8 +51,8 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     generation: p.generation,
     unread: p.unread,
     unfinished: p.takenUnfinished,
-    asked: p.lastAskedAt === undefined ? "Never asked" : time(p.lastAskedAt),
-    heard: p.lastHeardAt === undefined ? "Never heard" : time(p.lastHeardAt),
+    asked: p.state === "retired" ? "Unavailable" : p.lastAskedAt === undefined ? "Never asked" : time(p.lastAskedAt),
+    heard: p.state === "retired" ? "Unavailable" : p.lastHeardAt === undefined ? "Never heard" : time(p.lastHeardAt),
     drain: p.drainEndsBy === undefined ? undefined : time(p.drainEndsBy),
     retired: p.retiredIn !== undefined,
     selected: p.id === view.selection,

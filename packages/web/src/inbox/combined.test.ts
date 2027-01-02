@@ -454,7 +454,10 @@ it("offers teams only in admitted workspaces and distinguishes filtered, incompl
   expect(present(partial).empty).toBe("No matching mail in workspaces that answered");
   expect(present(partial).teams).toEqual([{ name: "design", href: "/workspaces/tree?workspace=design" }]);
   expect(present(complete).empty).toBe("No mail yet");
+  const before = answer("design", 7).entries[0]?.cursor;
+  if (!before) throw new Error("Missing cursor");
   for (const scope of [
+    { before: new Map([["design", before]]) },
     { ...base, workspace: "design" },
     { ...base, workspace: "draft" },
     { ...base, topology },

@@ -26,7 +26,7 @@ export function galleryApp(host: WebHost): Hono {
   app.get("/gallery/teams", (context) =>
     treePage(
       {
-        tree: sampleTree,
+        tree: context.req.query("closed") ? { ...sampleTree, closedAt: sampleTree.at } : sampleTree,
         workspace: "shop",
         selection: context.req.query("position"),
       },

@@ -17,6 +17,8 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
     "teams?position=desk-9",
     "teams?position=former-typesetter",
     "teams?position=removed",
+    "teams?position=outgoing",
+    "teams?closed=1",
   ]) {
     const response = await request.get(`/gallery/${state}`, { maxRedirects: 0 });
     expect(response.status()).toBe(200);
@@ -58,7 +60,9 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
           url.pathname === "/workspaces/tree"
             ? id
               ? `teams?position=${id}`
-              : "teams"
+              : url.searchParams.has("closed")
+                ? "teams?closed=1"
+                : "teams"
             : url.pathname === "/workspaces"
               ? url.searchParams.has("filled")
                 ? "inbox/filled"
@@ -153,6 +157,12 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await expect(page.getByText("No mail yet")).toBeVisible();
         await page.goto(`${baseURL}/workspaces/tree?workspace=shop&position=removed`);
         await still("missing");
+        await page.goto(`${baseURL}/workspaces/tree?workspace=shop&position=outgoing`);
+        await expect(page.locator("#position-detail")).toContainText("Drain ends by");
+        await still("draining");
+        await page.goto(`${baseURL}/workspaces/tree?workspace=shop&closed=1`);
+        await expect(page.getByText(/Workspace closed/)).toBeVisible();
+        await still("closed");
       } finally {
         await context.close();
       }

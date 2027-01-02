@@ -109,6 +109,16 @@ for (const enabled of [true, false])
         await page.keyboard.press("Enter");
         await current.click();
         await expect(page.locator("#position-detail")).toBeVisible();
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await team.locator("summary").click();
+        await expect(current).toBeHidden();
+        await page.setViewportSize({ width: 320, height: 760 });
+        await page.getByRole("link", { name: "Refresh" }).click();
+        await expect(page.locator("#position-detail")).toBeFocused();
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await expect(current).toHaveAttribute("aria-current", "page");
+        await expect(current).toBeInViewport();
+        await page.setViewportSize({ width: 320, height: 760 });
         const changed = {
           ...request,
           document: {

@@ -73,13 +73,15 @@ class TreeController extends Controller {
     }
     const prior = saved?.row && document.getElementById(saved.row);
     const target = this.selected ?? prior;
+    if (target) {
+      for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
+        branch.open = true;
+    }
     if (this.selected && this.phone.matches) {
       document.getElementById("position-detail").focus({ preventScroll: true });
       return;
     }
     if (target) {
-      for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
-        branch.open = true;
       target.focus({ preventScroll: true });
       this.reveal(target);
     } else if (saved?.row) {

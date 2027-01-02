@@ -1,4 +1,4 @@
-import { instant, normaliseTopology, positionId, type WorkspaceTree } from "@politburo/core";
+import { instant, normaliseTopology, parsePositionKey, positionId, type WorkspaceTree } from "@politburo/core";
 import { expect, it } from "vitest";
 import { treePage } from "./workspace-tree-route.tsx";
 
@@ -37,6 +37,23 @@ const tree: WorkspaceTree = {
       positions: [
         {
           ...common,
+          id: checked(positionId("outgoing")),
+          key: checked(parsePositionKey("app/nested/outgoing")),
+          state: "draining",
+          unattended: false,
+          drainEndsBy: checked(instant(60000)),
+        },
+        {
+          ...common,
+          id: checked(positionId("prior")),
+          key: checked(parsePositionKey("app/nested/prior")),
+          state: "retired",
+          retiredIn: 1,
+          unread: 2,
+          reason: "unread_without_listener",
+        },
+        {
+          ...common,
           id: checked(positionId("old")),
           state: "retired",
           retiredIn: 2,
@@ -64,7 +81,7 @@ it("links to each id and keeps empty groups, independent contact states and both
   for (const value of [
     "Group · workers",
     "0 of 5",
-    "Retired positions (1)",
+    "Retired positions (2)",
     "Listening lapsed",
     "Unread without a listener",
     "Not listening",
@@ -83,6 +100,8 @@ it("opens retired detail by id without substituting its current namesake", async
   const html = await page("old");
   expect(html).toContain("Retired in version 2");
   expect(html).toContain("Unfinished receipts");
+  expect(html).not.toMatch(/Never asked|Never heard|May direct/);
+  expect(html.match(/Unavailable/g)).toHaveLength(2);
   expect(html).toContain('id="position-old"');
 });
 it("clears a selection that no longer exists without echoing it", async () => {
@@ -90,4 +109,26 @@ it("clears a selection that no longer exists without echoing it", async () => {
   expect(html).not.toContain("removed-key");
   expect(html).not.toContain('aria-current="page"');
   expect(html).toContain("Position no longer available");
+});
+
+it("shows current lead authority but no direct grant during drain", async () => {
+  expect(await page("new")).toContain("May direct");
+  const draining = await page("outgoing");
+  expect(draining).toContain("lead · Draining");
+  expect(draining).toContain("Drain ends by");
+  expect(draining).not.toContain("May direct");
+});
+
+it("keeps zero-unread lapse and each retired warning in the closed summaries", async () => {
+  const html = await page();
+  function summary(id: string) {
+    const content = html.split(`data-branch="${id}"`)[1]?.split("</summary>")[0];
+    expect(content).toContain("<summary>");
+    return content;
+  }
+  for (const id of ["build/app/nested", "build/app", "build"])
+    expect(summary(id)).toContain("build / app/nested/lead · Listening lapsed");
+  expect(summary("build")).toContain("and 2 more");
+  for (const name of ["prior", "lead"])
+    expect(summary("build:retired")).toContain(`build / app/nested/${name} · Unread without a listener`);
 });

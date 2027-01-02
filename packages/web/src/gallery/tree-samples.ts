@@ -27,7 +27,8 @@ const document = checked(
   }),
 );
 const [editors, readers] = document.groups ?? [];
-if (!editors || !readers) throw new Error("Missing example groups");
+const lead = document.positions.find((p) => p.name === "desk");
+if (!editors || !readers || !lead) throw new Error("Missing example groups");
 const positions: TreePosition[] = document.positions.map((p) => ({
   ...p,
   id: checked(positionId(p.team === "studio" ? `desk-${p.key.split("-").at(-1)}` : p.name)),
@@ -41,6 +42,19 @@ const positions: TreePosition[] = document.positions.map((p) => ({
   lastHeardAt: checked(instant(at - (p.name === "proofreader" ? 3600000 : 120000))),
   ...(p.name === "desk" ? { lastAskedAt: checked(instant(at - 300000)) } : {}),
 }));
+positions.push({
+  id: checked(positionId("outgoing")),
+  team: editors.team,
+  role: lead.role,
+  key: checked(parsePositionKey("review/outgoing")),
+  state: "draining",
+  generation: 1,
+  drainEndsBy: checked(instant(at + 300000)),
+  present: true,
+  listening: false,
+  unread: 0,
+  unattended: false,
+});
 for (const name of ["plum", "fig"]) {
   positions.push({
     id: checked(positionId(name)),
