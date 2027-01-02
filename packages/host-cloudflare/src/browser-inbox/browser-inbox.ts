@@ -240,7 +240,7 @@ async function render(
   );
   const page = inbox.page();
   if (opening) {
-    const response = await startPage(session, page.retry, page);
+    const response = await startPage(session, scope, page);
     const current = await directory.session();
     return current?.id === session.id && current.person === session.person ? response : refuse(401);
   }
