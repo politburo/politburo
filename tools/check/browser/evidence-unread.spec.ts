@@ -62,7 +62,9 @@ test("unread badge and subtotal with and without live updates", async ({ browser
           const suffix = state === "subtotal" ? ", and studio was not reached" : "";
           const status = page.locator(width <= 760 ? ".mail-phone-count" : ".frame-inbox");
           await expect(status.locator(width <= 760 ? "[data-phone-badge]" : ".frame-count")).toHaveText("99+");
-          expect(await status.ariaSnapshot()).toContain(`100 or more unread${suffix}`);
+          if (width <= 760)
+            await expect.poll(() => status.ariaSnapshot()).toBe(`- status: 100 or more unread${suffix}`);
+          else await expect(status).toHaveAccessibleName(`Inbox 100 or more unread${suffix}`);
           expect(await status.ariaSnapshot()).not.toContain("99+");
           if (width === 320)
             expect(await status.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(25);
@@ -159,7 +161,7 @@ test("unread badge and subtotal with and without live updates", async ({ browser
         value === 100 ? "99+" : String(value) + (partial ? "+" : ""),
       );
       // A capped count stays at 99+ while the spoken gap changes.
-      await expect.poll(() => status.ariaSnapshot()).toContain(label);
+      await expect.poll(() => status.ariaSnapshot()).toBe(`- status: ${label}`);
       await tab.waitForTimeout(1400);
       await tab.getByRole("link", { name: "Menu", exact: true }).click();
       await expect(tab.locator(".frame-inbox")).toHaveAccessibleName(`Inbox ${label}`);

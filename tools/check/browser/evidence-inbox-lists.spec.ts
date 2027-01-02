@@ -143,9 +143,9 @@ test("choose an inbox list by keyboard without script and reopen older combined 
             }
             if (state === "partial") {
               await expect(page.locator("[data-phone-badge]")).toHaveText("1+");
-              expect(await page.locator(".mail-phone-count").ariaSnapshot()).toContain(
-                "1 unread, and studio was not reached",
-              );
+              await expect
+                .poll(() => page.locator(".mail-phone-count").ariaSnapshot())
+                .toBe("- status: 1 unread, and studio was not reached");
               await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
               await expect(page.getByRole("link", { name: "Retry" })).toBeVisible();
             }
