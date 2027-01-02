@@ -8,6 +8,7 @@ function hasFocusChoice() {
 
 // A saved draft contains only the person's fields and the attempted command id.
 // The freshly served form supplies its session proof, never tab storage.
+const chooseInform = "Ask for work is unavailable. Choose Inform to send this draft as information.";
 class ReplyController extends Controller {
   connect() {
     const form = this.element;
@@ -94,8 +95,7 @@ class ReplyController extends Controller {
       if (kind.type === "radio" && draft.kind !== kind.value) {
         kind.checked = false;
         kind.required = true;
-        form.querySelector(".reply-warning").textContent =
-          "Ask for work is unavailable. Choose Inform to send this draft as information.";
+        form.querySelector(".reply-warning").textContent = chooseInform;
       } else if (edits.kind === undefined) kind.value = draft.kind;
       if (edits.reference === undefined) reference.value = draft.reference;
       if (reference.value !== reference.defaultValue) this.clearReferenceError();
@@ -143,16 +143,19 @@ class ReplyController extends Controller {
       // current draft. Neither showing it nor checking it owns that draft.
       const checking = attempt.value || ["pending", "retry"].includes(this.element.dataset.state);
       if (pending === true && checking && sessionStorage.getItem(this.key) !== null) return true;
+      // A lone unchecked radio still has a value. Editing another field
+      // must not turn a request for work into an Inform.
+      const unchosen = kind.type === "radio" && !kind.checked;
       sessionStorage.setItem(
         this.key,
         JSON.stringify({
           body: body.value,
           reference: reference.value,
-          kind: kind.value,
+          kind: unchosen ? "direct" : kind.value,
           id: pending === true ? attempt.value || this.element.dataset.id : "",
         }),
       );
-      this.element.querySelector(".reply-warning").textContent = "";
+      this.element.querySelector(".reply-warning").textContent = unchosen ? chooseInform : "";
       window.onbeforeunload = null;
       return true;
     } catch {
@@ -230,7 +233,8 @@ class ReplyController extends Controller {
     this.element.querySelector(".reply-error")?.remove();
     this.fields.body.value = edits.body ?? "";
     this.fields.reference.value = edits.reference ?? "";
-    this.fields.kind.value = edits.kind ?? "inform";
+    if (this.fields.kind.type === "radio") this.fields.kind.checked = true;
+    else this.fields.kind.value = edits.kind ?? "inform";
     this.resize();
   }
 }

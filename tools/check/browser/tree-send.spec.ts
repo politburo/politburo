@@ -123,6 +123,7 @@ for (const replaced of [false, true])
 
 test("an Inform-only editor never relabels a restored request for work as Inform", async ({ page }) => {
   await page.addInitScript(() => {
+    if (sessionStorage.getItem("politburo.reply.sample-inform")) return;
     sessionStorage.setItem(
       "politburo.reply.sample-inform",
       JSON.stringify({ id: "", kind: "direct", body: "A saved request", reference: "" }),
@@ -135,6 +136,16 @@ test("an Inform-only editor never relabels a restored request for work as Inform
   await expect(inform).toHaveValue("inform");
   await expect(inform).not.toBeChecked();
   await expect(editor.getByLabel("Ask for work")).toHaveCount(0);
+  await editor.locator("textarea").fill("Edited before choosing");
+  await expect(editor).toContainText("Choose Inform");
+  await page.reload();
+  await expect(editor.locator("textarea")).toHaveValue("Edited before choosing");
+  await expect(inform).not.toBeChecked();
+  await expect(editor).toContainText("Choose Inform");
   await inform.check();
+  await expect(editor).not.toContainText("Choose Inform");
+  await page.reload();
+  await expect(editor.locator("textarea")).toHaveValue("Edited before choosing");
   await expect(inform).toBeChecked();
+  await expect(editor).not.toContainText("Choose Inform");
 });
