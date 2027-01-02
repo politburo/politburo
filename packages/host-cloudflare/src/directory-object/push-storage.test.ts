@@ -118,14 +118,14 @@ it("creates one signing pair on concurrent first use and reuses it after evictio
   });
 });
 
-function device(sql: SqlStorage, subject: string, id: string, fingerprint = "first") {
-  const endpoint = new Secret(`https://push.invalid/${id}`);
+function device(sql: SqlStorage, subject: string, id: string, fingerprint = "first", destination = id) {
+  const endpoint = new Secret(`https://push.invalid/${destination}`);
   const auth = new Secret(new Uint8Array(16));
   sql.exec(
     `INSERT INTO push_device(device_hash,subscription,subject,fingerprint,endpoint,receiver,auth,label,registered_at)
     VALUES (?,?,?,?,?,?,?,?,?)`,
     id,
-    `subscription-${id}`,
+    `subscription-${id}-${destination}`,
     subject,
     fingerprint,
     endpoint.reveal(),
@@ -160,6 +160,13 @@ it("keeps separate devices after session expiry and eviction, including the owne
     device(sql, person.id, "phone");
     device(sql, person.id, "tablet");
     device(sql, "owner:example", "desktop");
+    expect(() => device(sql, "owner:example", "another", "first", "phone")).toThrow("UNIQUE constraint");
+    expect(() => device(sql, "owner:example", "phone", "first", "other")).toThrow("UNIQUE constraint");
+    expect(() =>
+      sql.exec(
+        "UPDATE push_device SET subscription=(SELECT subscription FROM push_device WHERE device_hash='phone') WHERE device_hash='tablet'",
+      ),
+    ).toThrow("UNIQUE constraint");
     sql.exec("DELETE FROM browser_session WHERE expiresAt < ?", "2027");
     expect(sql.exec("SELECT count(*) AS n FROM browser_session").one().n).toBe(0);
   });
@@ -170,10 +177,23 @@ it("keeps separate devices after session expiry and eviction, including the owne
     sql.exec("DELETE FROM push_device WHERE subject=? AND device_hash=?", person.id, "desktop");
     sql.exec("DELETE FROM push_device WHERE subject=? AND device_hash=?", person.id, "phone");
     expect(devices(sql)).toEqual(["desktop", "tablet"]);
+    // A changed owner fingerprint is independent of both the session and
+    // other people's devices. Claim once before switching browser users.
+    device(sql, "owner:example", "new-desktop", "second");
+    expect(claimOld(sql, "owner:example")).toBe(1);
+    expect(claimOld(sql, "owner:example")).toBe(0);
+    expect(devices(sql)).toEqual(["new-desktop", "tablet"]);
     sql.exec("DELETE FROM push_signing WHERE singleton=1");
     expect(devices(sql)).toEqual([]);
   });
 });
+
+// Model a later consumer's atomic claim without delivering a notice.
+function claimOld(sql: SqlStorage, subject: string) {
+  return sql
+    .exec("DELETE FROM push_device WHERE subject=? AND fingerprint=? RETURNING subscription", subject, "first")
+    .toArray().length;
+}
 
 it("keeps old bindings for one renewal attempt but silently drops a removed person's devices", async () => {
   const stub = directory();
@@ -190,13 +210,9 @@ it("keeps old bindings for one renewal attempt but silently drops a removed pers
     const sql = state.storage.sql;
     expect(devices(sql)).toEqual(["phone"]);
     device(sql, a.id, "fresh", "second");
-    // Model the later consumer's atomic claim without delivering a notice.
-    const claim = () =>
-      sql
-        .exec("DELETE FROM push_device WHERE subject=? AND fingerprint=? RETURNING subscription", a.id, "first")
-        .toArray().length;
-    expect(claim()).toBe(1);
-    expect(claim()).toBe(0);
+    expect(claimOld(sql, b.id)).toBe(0);
+    expect(claimOld(sql, a.id)).toBe(1);
+    expect(claimOld(sql, a.id)).toBe(0);
     expect(devices(sql)).toEqual(["fresh"]);
   });
 });
