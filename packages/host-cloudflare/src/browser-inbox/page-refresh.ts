@@ -58,7 +58,8 @@ async function fields(context: Context, keys: PageKeys, missing: string) {
   };
 }
 
-export async function startPage(session: Session, scope: Scope, initial: InboxPage): Promise<Response> {
+export async function startPage(session: Session, requested: Scope, initial: InboxPage): Promise<Response> {
+  const scope = initial.retry;
   const context = { session, scope, page: crypto.randomUUID() };
   const missing = initial.missing.filter((name) => scope.before.has(name));
   const view = collectPage(scope, initial.answers, initial.count.kind === "known", new Set(missing));
@@ -67,6 +68,8 @@ export async function startPage(session: Session, scope: Scope, initial: InboxPa
   return Response.json(
     {
       form,
+      coverage: initial.count.kind,
+      continuity: (await proof(session, ["inbox-continuity-v1", inboxPath(requested)])).reveal(),
       refresh: inboxPath(scope, { live: "refresh" }),
       sockets: initial.admitted.map((workspace) => ({
         workspace,

@@ -1050,6 +1050,8 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
 });
 
 type Live = {
+  coverage: "known" | "subtotal" | "unavailable";
+  continuity: string;
   form: { page: string; revision: number; csrf: string; snapshot: string; missing: string };
   refresh: string;
   sockets: { workspace: string; address: string }[];
@@ -1190,4 +1192,40 @@ it("withholds the initial form and addresses when sign-out interrupts opening a 
   expect(inboxFor).toHaveBeenCalledTimes(1);
   expect(result.status).toBe(401);
   expect((await result.text()).length).toBe(0);
+});
+
+it("reports complete, partial and unavailable coverage without naming a silent or refused workspace", async () => {
+  for (const [names, coverage, count] of [
+    [["known"], "known", 1],
+    [["known", "unchecked-name"], "subtotal", 1],
+    [["unchecked-name"], "unavailable", 0],
+    [["private-name"], "known", 0],
+  ] as const) {
+    const raw = await fixture([...names], true).read("?live=open");
+    const tab: Live = JSON.parse(raw);
+    expect(tab.coverage).toBe(coverage);
+    expect(tab.sockets.length).toBe(count);
+    expect(raw.includes("unchecked-name") || raw.includes("private-name")).toBe(false);
+  }
+});
+
+it("compares continuity only within one sign-in, person and exact requested scope", async () => {
+  const { session, read, post } = fixture(["known"], true);
+  const viewer = await session();
+  if (!viewer) throw new Error("Missing viewer");
+  const open = async (extra = ""): Promise<Live> => JSON.parse(await read(`?live=open${extra}`));
+  const tab = await open();
+  const same = async (extra = "") => (await open(extra)).continuity === tab.continuity;
+  expect(/^[a-f0-9]{64}$/.test(tab.continuity)).toBe(true);
+  expect(await same()).toBe(true);
+  for (const filter of ["&workspace=known", "&topology=original", `&before=absent:${"a".repeat(64)}:100:10`]) {
+    expect(await same(filter)).toBe(false);
+  }
+  expect(JSON.stringify([tab.sockets, tab.form, tab.refresh]).includes(tab.continuity)).toBe(false);
+  expect((await post(formOf(tab, { continuity: tab.continuity }), tab.refresh)).status).toBe(400);
+  expect((await post(formOf(tab, { csrf: tab.continuity }), tab.refresh)).status).toBe(403);
+  session.mockResolvedValue({ ...viewer, person: "other" });
+  expect(await same()).toBe(false);
+  session.mockResolvedValue({ ...viewer, id: crypto.randomUUID() });
+  expect(await same()).toBe(false);
 });
