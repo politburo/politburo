@@ -184,7 +184,7 @@ function Section({ branch: b, active }: { branch: Branch; active: string | undef
     </li>
   );
 }
-function Detail({ row: r }: { row: Row }): JSX.Element {
+function Detail({ row: r, panel }: { row: Row; panel?: boolean }): JSX.Element {
   return (
     <article>
       <header class="tree-title">
@@ -192,9 +192,17 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
           <p class="position-meta">{r.parent}</p>
           <h2>{r.name}</h2>
         </div>
-        <a class="tree-thread" href={r.thread}>
-          With me
-        </a>
+        {panel ? (
+          <button type="button" data-action="tree#dismiss" aria-label="Close position details" title="Close">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2">
+              <path d="M4 4l12 12M16 4 4 16" />
+            </svg>
+          </button>
+        ) : (
+          <a class="tree-thread" href={r.thread}>
+            With me
+          </a>
+        )}
       </header>
       <p>
         {r.role} · {r.state}
@@ -402,7 +410,7 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
     <div
       class="workspace-tree frame"
       data-controller="tree"
-      data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned"
+      data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned popstate@window->tree#panelState"
       data-turbo="false"
       data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
     >
@@ -452,6 +460,11 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       <section id="position-detail" aria-label={m.thread ? "With me" : "Position details"} tabindex={-1}>
         {m.selected || m.thread ? (
           <>
+            {m.thread && m.selected && (
+              <dialog class="position-panel" aria-label="Position details" data-action="cancel->tree#dismiss">
+                <Detail row={m.selected} panel />
+              </dialog>
+            )}
             {m.thread ? (
               <History thread={m.thread} row={m.selected} back={m.back} />
             ) : (

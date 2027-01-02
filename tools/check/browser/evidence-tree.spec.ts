@@ -147,6 +147,8 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await page.getByRole("link", { name: "Position details", exact: true }).click();
         await expect(page.locator("#position-detail")).toContainText("Listening lapsed");
         await still("lapse");
+        await page.getByRole("button", { name: "Close position details" }).click();
+        await expect(page.getByRole("dialog")).toBeHidden();
         await page.getByRole("link", { name: "Back to teams" }).click();
         await expect(tree.locator("#position-fig")).toBeFocused();
         // Names sort lexically, so desk-9 comes after desk-40.

@@ -9,6 +9,8 @@ class TreeController extends Controller {
     this.branches = [...this.list.querySelectorAll("details")];
     this.phone = matchMedia("(max-width: 760px)");
     this.key = "politburo:tree";
+    this.panel = this.element.querySelector(".position-panel");
+    this.info = this.element.querySelector("[data-position-info]");
     this.earlierSends();
     // The reply controller marks corrections and pending checks during connect.
     queueMicrotask(() => this.restore());
@@ -70,6 +72,17 @@ class TreeController extends Controller {
       event.button
     )
       return;
+    if (link === this.info && this.panel?.showModal) {
+      // Keep the ordinary details address for reload, copy and modified clicks.
+      try {
+        history.pushState({ positionPanel: true }, "", link.href);
+      } catch {
+        return;
+      }
+      event.preventDefault();
+      this.panelState();
+      return;
+    }
     if (!link.matches(".position-link,.tree-scope,.tree-thread,.tree-back,[data-tree-refresh]")) return;
     const row = link.matches(".position-link,.tree-scope") ? link : this.selected;
     const parents = [];
@@ -87,6 +100,22 @@ class TreeController extends Controller {
     } catch {
       // Browser restoration still works with storage disabled.
     }
+  }
+  panelState() {
+    if (!this.panel) return;
+    if (history.state?.positionPanel) {
+      if (!this.panel.open) this.panel.showModal();
+    } else if (this.panel.open) {
+      this.panel.close();
+      this.info.focus({ preventScroll: true });
+    }
+    this.closing = false;
+  }
+  dismiss(event) {
+    event.preventDefault();
+    if (this.closing || !this.panel?.open) return;
+    this.closing = true;
+    history.back();
   }
   earlyReturn() {
     // A plain link can open before remember attaches. On Back, match only an

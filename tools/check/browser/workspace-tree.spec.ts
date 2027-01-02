@@ -131,7 +131,16 @@ for (const enabled of [true, false])
         await row.focus();
         const id = await row.getAttribute("id");
         await page.keyboard.press("Enter");
+        if (enabled) await page.waitForLoadState("load");
         await page.getByRole("link", { name: "Position details", exact: true }).click();
+        const panel = page.getByRole("dialog", { name: "Position details" });
+        if (enabled) {
+          await expect(panel).toBeVisible();
+          await expect(panel).toContainText(i === 40 ? "Retired in version 2" : longest);
+          expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+          await page.reload();
+        }
+        await expect(panel).toHaveCount(0);
         const detail = page.locator("#position-detail");
         await expect(detail).toBeVisible();
         await expect(detail).toContainText(i === 40 ? "Retired in version 2" : longest);

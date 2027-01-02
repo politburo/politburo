@@ -351,3 +351,58 @@ details[open] > summary > .tree-chevron {
   flex: none;
   max-width: 50%;
 }
+
+#position-detail .tree-title:has(:is([data-position-info], button)) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+#position-detail .tree-title:has([data-position-info]) h2 {
+  margin-block: 8px;
+}
+.workspace-tree [data-position-info],
+.position-panel button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-quiet);
+  cursor: pointer;
+}
+.workspace-tree [data-position-info]:hover,
+.position-panel button:hover {
+  background: var(--control);
+}
+.position-panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  margin: 0;
+  width: 380px;
+  max-width: 100%;
+  height: 100dvh;
+  max-height: none;
+  padding: 0 20px 20px;
+  border: 0;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--raised);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.position-panel::backdrop {
+  background: #0005;
+}
+@media (max-width: 760px) {
+  .position-panel {
+    inset: auto 0 0;
+    width: 100%;
+    height: auto;
+    max-height: 86dvh;
+    border-radius: var(--dialog-radius) var(--dialog-radius) 0 0;
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+}

@@ -98,6 +98,7 @@ test("open a folded branch, find a position, read With me and return from detail
         await expect(page.locator(".tree-history")).toBeVisible();
         await still("conversation");
         await page.getByRole("link", { name: "Position details", exact: true }).click();
+        await expect(page.getByRole("dialog", { name: "Position details" })).toBeVisible();
         await expect(page.locator("#position-detail dt").first()).toBeVisible();
         await still("information");
         await page.goBack();

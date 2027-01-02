@@ -2,7 +2,7 @@
 
 [Find](../design/web-view.md#opening-the-team-page) uses only names already on the page. The inbox can narrow its workspace links. Opening one workspace brings its tree, including folded branches. Within that tree, Find shows matching names and their ancestors. A matching branch includes its children. Clear the search to restore the earlier folds. Without script, open branches and use the browser’s Find.
 
-[The whole position row opens With me](https://github.com/politburo/politburo/pull/773#issuecomment-8301425583). Choose Position details in the heading for the separate page. The panel and phone sheet follow separately. The chevron only changes the fold. The selected Inbox row keeps its normal text colour on the blue tint.
+[The whole position row opens With me](https://github.com/politburo/politburo/pull/773#issuecomment-8301425583). Choose Position details in the heading for a 380px panel on the right or a sheet up to 86% of the phone height. Both show the same position snapshot as the conversation. Opening it adds the ordinary details address to browser history without another request. Close, Escape and Back return focus to the information link and leave the draft in place. Forward opens the panel again. Without script or on reload, the address opens a separate page with a fresh access check. The chevron only changes the fold. The selected Inbox row keeps its normal text colour on the blue tint.
 
 A filled green dot means listening. A hollow warning ring means a session holds the position but is not listening. A quiet outlined initial without a dot means no session. Presence is independent. Keep it in the text equivalent and details, with last heard separate from last asked.
 
