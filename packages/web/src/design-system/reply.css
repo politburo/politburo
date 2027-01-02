@@ -19,6 +19,7 @@
   flex-shrink: 0;
 }
 .composer {
+  --small: max(var(--text-small), 0.8125rem);
   position: sticky;
   bottom: 0;
   z-index: 1;
@@ -36,6 +37,7 @@ form.composer {
   border-radius: 22px;
   margin-inline: auto;
   margin-bottom: max(10px, env(safe-area-inset-bottom));
+  scroll-margin-block: 12px;
   width: 100%;
   max-width: 820px;
   padding: 10px 12px;
@@ -123,6 +125,7 @@ form.composer {
 }
 .reply-reference summary:has(.reply-chip:not(:empty)) {
   font-size: 0;
+  padding-right: 0;
 }
 .reply-chip:not(:empty) {
   display: block;

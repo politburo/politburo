@@ -103,6 +103,10 @@ test("write a reply and a new message in the shared card", async ({ browser, req
           await page.keyboard.type(kind === "reply" ? text : "Please check the new cover.", { delay: record ? 55 : 0 });
           await page.keyboard.press("Tab");
           await expect(send).toBeFocused();
+          const chip = card.locator(".reply-chip");
+          await expect(chip).toHaveText("urn:print:17");
+          await expect(chip).toBeVisible();
+          await expect(chip).toHaveCSS("font-size", width === 320 ? "26px" : "13px");
           await still("filled");
           if (record) {
             await send.press("Enter");
