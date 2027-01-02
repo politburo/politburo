@@ -158,9 +158,22 @@ test("position details open over With me and return focus without a request", as
   await page.keyboard.press("Enter");
   await expect(panel).toBeVisible();
   await expect(close).toBeFocused();
-  await expect(panel).toContainText("Listener");
+  await expect(panel).toContainText("Not listening · last heard 1 h ago");
+  await expect(panel).toContainText("2 unread for 1 h");
+  await expect(panel).toContainText("It has never asked for mail.");
+  await expect(panel.locator("dt")).toHaveText([
+    "Role",
+    "Last heard",
+    "Last asked",
+    "Unread",
+    "Generation",
+    "Position ID",
+  ]);
   await expect(page).toHaveURL(/workspaces\/tree\?workspace=shop&position=proofreader$/);
   expect(await panel.boundingBox()).toMatchObject({ x: 986, y: 0, width: 380, height: 768 });
+  await page.mouse.click(100, 200);
+  await expect(info).toBeFocused();
+  await info.click();
   await page.keyboard.press("Escape");
   await expect(info).toBeFocused();
   await expect(page).toHaveURL(original);

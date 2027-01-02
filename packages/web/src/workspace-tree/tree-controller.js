@@ -9,6 +9,7 @@ class TreeController extends Controller {
     this.branches = [...this.list.querySelectorAll("details")];
     this.phone = matchMedia("(max-width: 760px)");
     this.key = "politburo:tree";
+    this.query = location.search;
     this.panel = this.element.querySelector(".position-panel");
     this.info = this.element.querySelector("[data-position-info]");
     this.earlierSends();
@@ -102,6 +103,12 @@ class TreeController extends Controller {
     }
   }
   panelState() {
+    // After reloading the panel URL, Back can reuse the standalone details
+    // document for the conversation address. Load that conversation afresh.
+    if (location.search !== this.query && !history.state?.positionPanel) {
+      location.replace(location.href);
+      return;
+    }
     if (!this.panel) return;
     if (history.state?.positionPanel) {
       if (!this.panel.open) this.panel.showModal();
@@ -110,6 +117,11 @@ class TreeController extends Controller {
       this.info.focus({ preventScroll: true });
     }
     this.closing = false;
+  }
+  backdrop(event) {
+    if (event.target !== this.panel) return;
+    const box = this.panel.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientY < box.top) this.dismiss(event);
   }
   dismiss(event) {
     event.preventDefault();

@@ -135,7 +135,7 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await editorial.locator(".tree-chevron").click();
         await tree.locator("#position-proofreader").click();
         await page.getByRole("link", { name: "Position details", exact: true }).click();
-        await expect(page.locator("#position-detail")).toContainText("Unread without a listener");
+        await expect(page.locator("#position-detail")).toContainText("2 unread for 1 h");
         await still("unread");
         await page.goBack();
         await expect(page.locator(".tree-history")).toBeVisible();

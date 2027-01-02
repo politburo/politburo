@@ -237,28 +237,28 @@
   background: var(--role);
   color: var(--page);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="1"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="1"] {
   --role: var(--role-1);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="2"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="2"] {
   --role: var(--role-2);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="3"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="3"] {
   --role: var(--role-3);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="4"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="4"] {
   --role: var(--role-4);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="5"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="5"] {
   --role: var(--role-5);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="6"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="6"] {
   --role: var(--role-6);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="7"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="7"] {
   --role: var(--role-7);
 }
-:is(.mail-avatar, .mail-sender)[data-role-colour="8"] {
+:is(.mail-avatar, .mail-sender, .position-head h2)[data-role-colour="8"] {
   --role: var(--role-8);
 }
 .mail-initial {

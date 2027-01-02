@@ -131,7 +131,7 @@ for (const enabled of [true, false])
         await row.focus();
         const id = await row.getAttribute("id");
         await page.keyboard.press("Enter");
-        if (enabled) await page.waitForLoadState("load");
+        if (enabled) await page.waitForURL((url) => url.searchParams.get("with") === "me");
         await page.getByRole("link", { name: "Position details", exact: true }).click();
         const panel = page.getByRole("dialog", { name: "Position details" });
         if (enabled) {
@@ -148,8 +148,8 @@ for (const enabled of [true, false])
           await expect(detail.locator(".position-meta")).toHaveText("build / design/printing");
           expect((await detail.textContent())?.split(longest)).toHaveLength(2);
         }
-        await expect(detail.locator("dt").nth(0)).toHaveText("Listener");
-        await expect(detail.locator("dt").nth(1)).toHaveText("Presence");
+        await expect(detail.locator("dt").nth(0)).toHaveText("Role");
+        await expect(detail.locator("dt").nth(1)).toHaveText("Last heard");
         await fits();
         await page.setViewportSize({ width: 1366, height: 768 });
         await expect(list).toBeVisible();

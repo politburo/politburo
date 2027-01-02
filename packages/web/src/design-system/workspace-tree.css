@@ -216,16 +216,21 @@ details[open] > summary > .tree-chevron {
 }
 #position-detail dl {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+  gap: 14px 12px;
+  border-top: 1px solid var(--rule);
+  padding-top: 18px;
 }
 #position-detail :is(dt, dd) {
   margin: 0;
-  border-top: 1px solid var(--rule);
-  padding-block: 10px;
+  overflow-wrap: anywhere;
 }
 #position-detail dt {
   color: var(--text-quiet);
-  padding-right: 1em;
+}
+#position-detail dd {
+  font-weight: 550;
+  text-align: end;
 }
 .tree-only,
 .tree-skip:not(:focus) {
@@ -268,16 +273,6 @@ details[open] > summary > .tree-chevron {
   }
   .workspace-tree:not([data-selected]) #position-detail {
     display: none;
-  }
-  #position-detail dl {
-    display: block;
-  }
-  #position-detail dt {
-    padding-bottom: 0;
-  }
-  #position-detail dd {
-    border: 0;
-    padding-top: 2px;
   }
 }
 .workspace-tree .tree-thread {
@@ -352,13 +347,6 @@ details[open] > summary > .tree-chevron {
   max-width: 50%;
 }
 
-#position-detail .tree-title:has(:is([data-position-info], button)) {
-  flex-wrap: nowrap;
-  align-items: flex-start;
-}
-#position-detail .tree-title:has([data-position-info]) h2 {
-  margin-block: 8px;
-}
 .workspace-tree [data-position-info],
 .position-panel button {
   display: grid;
@@ -385,7 +373,7 @@ details[open] > summary > .tree-chevron {
   max-width: 100%;
   height: 100dvh;
   max-height: none;
-  padding: 0 20px 20px;
+  padding: 8px 20px 20px;
   border: 0;
   background: var(--page);
   color: var(--text);
@@ -405,4 +393,49 @@ details[open] > summary > .tree-chevron {
     border-radius: var(--dialog-radius) var(--dialog-radius) 0 0;
     padding-bottom: max(20px, env(safe-area-inset-bottom));
   }
+}
+
+.position-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.position-head {
+  text-align: center;
+  overflow-wrap: anywhere;
+  margin-bottom: 20px;
+}
+#position-detail .position-head .mail-avatar {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  margin: 0 auto;
+  font-size: 24px;
+}
+.position-head .tree-dot {
+  width: 14px;
+  height: 14px;
+  bottom: 0;
+  right: 0;
+  box-shadow: 0 0 0 2px var(--page);
+}
+#position-detail .position-head h2 {
+  margin: 12px 0 0;
+  color: var(--role, var(--text));
+}
+.position-head .position-meta {
+  font-size: var(--text-small);
+  margin: 4px 0 10px;
+}
+.position-attention {
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--warning-ground);
+  color: var(--warning);
+}
+.position-attention svg {
+  vertical-align: -1px;
+}
+#position-detail .position-attention p {
+  margin: 5px 0 0;
+  font-size: var(--text-small);
 }

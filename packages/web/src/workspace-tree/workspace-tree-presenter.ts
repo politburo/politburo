@@ -17,6 +17,29 @@ function time(value: number) {
     .replace("T", " ")
     .replace(/\.\d+Z$/, " UTC");
 }
+function spanOf(delta: number) {
+  const seconds = Math.max(0, Math.floor(delta / 1000));
+  return seconds < 60
+    ? `${seconds} s`
+    : seconds < 3600
+      ? `${Math.floor(seconds / 60)} min`
+      : seconds < 86400
+        ? `${Math.floor(seconds / 3600)} h`
+        : `${Math.floor(seconds / 86400)} d`;
+}
+function elapsed(at: number, heard: number): string {
+  return `${spanOf(at - heard)} ago`;
+}
+function factTime(at: number, value: number | undefined, deadline = false) {
+  if (value === undefined) return undefined;
+  const span = spanOf(deadline ? Math.abs(at - value) : at - value);
+  return {
+    iso: new Date(value).toISOString(),
+    exact: time(value),
+    span,
+    label: deadline && value > at ? `in ${span}` : `${span} ago`,
+  };
+}
 const scopes = {
   team: "this team",
   subtree: "this team and its subteams",
@@ -33,13 +56,6 @@ function warning(p: TreePosition, at: number) {
   if (minutes >= 60) return `${Math.floor(minutes / 60)}h`;
   return minutes ? `${minutes}m` : "<1m";
 }
-function elapsed(at: number, heard: number): string {
-  const seconds = Math.max(0, Math.floor((at - heard) / 1000));
-  if (seconds < 60) return `${seconds} s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
-  return `${Math.floor(seconds / 86400)} d ago`;
-}
 function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
   const index = t.roles.findIndex((role) => role.name === p.role);
   const role = t.roles[index];
@@ -55,6 +71,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
             ? "Just joined"
             : "Bound";
   return {
+    ...(p.lastHeardAt === undefined ? {} : { heardAgo: elapsed(view.tree.at, p.lastHeardAt) }),
     id: p.id,
     href: treePath(view.workspace, p.id),
     thread: withMePath(view.workspace, { topology: t.name, position: p.id }),
@@ -77,10 +94,10 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     generation: p.generation,
     unread: p.unread,
     unfinished: p.takenUnfinished,
-    asked: p.state === "retired" ? "Unavailable" : p.lastAskedAt === undefined ? "Never asked" : time(p.lastAskedAt),
-    ...(p.lastHeardAt === undefined ? {} : { heardAgo: elapsed(view.tree.at, p.lastHeardAt) }),
-    heard: p.state === "retired" ? "Unavailable" : p.lastHeardAt === undefined ? "Never heard" : time(p.lastHeardAt),
-    drain: p.drainEndsBy === undefined ? undefined : time(p.drainEndsBy),
+    asked: factTime(view.tree.at, p.state === "retired" ? undefined : p.lastAskedAt),
+    heard: factTime(view.tree.at, p.state === "retired" ? undefined : p.lastHeardAt),
+    drain: factTime(view.tree.at, p.drainEndsBy, true),
+    waiting: factTime(view.tree.at, p.waitingSince),
     retired: p.retiredIn !== undefined,
     selected: p.id === view.selection,
     held: p.generation !== undefined && p.state !== "retired" && p.state !== "vacant",

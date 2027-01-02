@@ -62,7 +62,7 @@ for (const enabled of [true, false]) {
       await page.locator(`#position-${position}`).click();
       await expect(messages).toHaveText(["First copy", "Replacement copy", "Answer to lead"]);
       await page.getByRole("link", { name: "Position details", exact: true }).click();
-      await expect(page.locator("#position-detail dt").first()).toHaveText("Listener");
+      await expect(page.locator("#position-detail dt").first()).toHaveText("Role");
       await page.goBack();
       await expect(messages).toHaveCount(3);
       await page.getByRole("link", { name: "Back to teams" }).click();
