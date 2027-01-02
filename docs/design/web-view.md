@@ -142,11 +142,17 @@ Adding 10,000 completed copies to the busy mailbox left both counts unchanged. T
 
 In the inbox, open **Teams** and choose a workspace that answered. An empty, complete inbox says “No mail yet” on its first unfiltered page. Filters and older pages say “No matching mail”. Incomplete coverage keeps its warning. A workspace that failed to answer offers no team link.
 
-The [team page](../decisions/637-tree-page.md) at `/workspaces/tree?workspace=…` reads one workspace. The Worker asks the directory for the current person and passes that person to the named workspace. No workspace list or conversation read runs here. The workspace checks that a topology was applied, opens storage and runs the [tree read](#reading-one-workspace-tree). If the viewer loses the last grant, return to the inbox without rendering workspace data. The page shows its read time. Choose **Refresh** to read again.
+The [team page](../decisions/637-tree-page.md) at `/workspaces/tree?workspace=…` reads one workspace. The Worker asks the directory for the current person and passes that person to the named workspace. The tree alone needs neither the workspace list nor a conversation read. The workspace checks that a topology was applied, opens storage and runs the [tree read](#reading-one-workspace-tree). If the viewer loses the last grant, return to the inbox without rendering workspace data. The page shows its read time. Choose **Refresh** to read again.
 
 Open teams to see the current positions, groups and their occupancy. A warning comes from the mail judgement even when unread is zero. Retired entries keep their recorded path and retirement version. Position links add `position`, the immutable id. An absent id leaves the tree available without showing a replacement. **Inbox** returns to the workspace filter. Reading a position makes no change to its mail.
 
 The browser uses ordinary links and native disclosures. With script, tab history keeps disclosure states and the row’s position in the scrolling list. The next navigation can take that state from tab storage once. It never supplies the displayed data. The [browser test](../../tools/check/browser/workspace-tree.spec.ts) exercises both modes. The [recording](../../tools/check/browser/evidence-tree.spec.ts) uses only fixed examples.
+
+#### Reading With me from the tree
+
+Choose **With me** for the workspace, one topology or a team. A position has its own link in its details. Each GET with `with=me` checks the session, reads the current tree and checks a requested topology, team path or position id against it. A missing selection clears the conversation. The workspace view covers the viewer’s personal mail there, including earlier exchanges. No receipt, reply, inspected mail or automatic update runs here.
+
+**Include subteams** starts a new search. Read the results in chronological order. **Older** carries both boundaries and the original scope. **Latest** drops the boundaries. **Back to teams** returns to the same workspace. With script the list restores the invoking row. The [search limit](../decisions/637-tree-conversation.md) can leave a page empty while older candidates remain. Show how far the search got and wait for a click. The [browser test](../../tools/check/browser/tree-history.spec.ts) checks both modes with a removed team and a full page of newer messages.
 
 #### Cost including the host
 
