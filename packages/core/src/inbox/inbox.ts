@@ -1328,6 +1328,7 @@ export async function personalRow(
 /**
  * The creation stamp has carried topology since DeliveryCreated v1. A return
  * takes the topology of that same creation but its own time and sequence.
+ * Both use the same event log, even if the clock steps back.
  * Apply the filter before limiting either source. The count covers the full
  * filter even on an older page. A returned copy cannot be acknowledged.
  */
@@ -1348,22 +1349,22 @@ export async function personalRows(
     scope,
   );
   const unread = z.object({ unread: z.int().nonnegative() }).parse(count).unread;
-  const params = [...scope, ...(read.before === undefined ? [] : [read.before.at, read.before.sequence]), read.limit];
+  const params = [...scope, ...(read.before === undefined ? [] : [read.before.sequence]), read.limit];
   const entries = await tx.query(
-    `${incomingMail}${filter}${read.before === undefined ? "" : " AND (i.created_at, i.sequence) < (?, ?)"}
- ORDER BY i.created_at DESC, i.sequence DESC LIMIT ?`,
+    `${incomingMail}${filter}${read.before === undefined ? "" : " AND i.sequence < ?"}
+ ORDER BY i.sequence DESC LIMIT ?`,
     params,
   );
   const returns = await tx.query(
-    `${returnedMail}${filter}${read.before === undefined ? "" : " AND (r.returned_at, r.sequence) < (?, ?)"}
- ORDER BY r.returned_at DESC, r.sequence DESC LIMIT ?`,
+    `${returnedMail}${filter}${read.before === undefined ? "" : " AND r.sequence < ?"}
+ ORDER BY r.sequence DESC LIMIT ?`,
     params,
   );
   const rows = [
     ...entries.map((row) => incomingRow(row, read.person)),
     ...returns.map((row) => returnedRow(row, read.person)),
   ];
-  rows.sort((a, b) => b.at - a.at || b.sequence - a.sequence);
+  rows.sort((a, b) => b.sequence - a.sequence);
   return { rows: rows.slice(0, read.limit), unread };
 }
 

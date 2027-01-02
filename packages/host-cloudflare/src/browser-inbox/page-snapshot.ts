@@ -6,6 +6,9 @@ import { proof } from "./form-proof.ts";
 
 const MAX_BYTES = 32000;
 const encoder = new TextEncoder();
+// Time-sorted keys from v1 cannot prove a prefix in log order.
+const VERSION = 2;
+
 type Context = { readonly session: Session; readonly scope: Scope; readonly page: string };
 type Workspace = [
   name: string,
@@ -54,7 +57,7 @@ export async function sealPage(context: Context, input: PageKeys): Promise<strin
   if (workspaces.some((part) => part[1] !== "" && !/^[a-f0-9]{64}$/.test(part[1]))) return undefined;
   // Only ASCII ids and hex digests reach btoa. Bound the actual wire size,
   // including the separator and the form proof's 64 hex characters.
-  const payload = btoa(JSON.stringify([1, input.revision, input.complete, input.shown, workspaces, rows]))
+  const payload = btoa(JSON.stringify([VERSION, input.revision, input.complete, input.shown, workspaces, rows]))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
@@ -73,7 +76,7 @@ function decode(parsed: unknown): PageKeys | undefined {
   if (!Array.isArray(parsed) || parsed.length !== 6) return undefined;
   const [version, revision, complete, shown, parts, keys] = parsed;
   if (
-    version !== 1 ||
+    version !== VERSION ||
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
     typeof complete !== "boolean" ||

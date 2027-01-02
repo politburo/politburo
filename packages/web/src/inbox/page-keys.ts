@@ -1,5 +1,5 @@
 import type { PersonalCursor, PersonalInbox, PersonalMail } from "@politburo/core";
-import { newest } from "./combined.ts";
+import { mergeHeads, type Source } from "./combined.ts";
 import type { Scope } from "./query.ts";
 
 type Key = Pick<PersonalMail, "workspace" | "delivery" | "cursor">;
@@ -72,30 +72,23 @@ function read(scope: Scope, name: string, answer: Answer): { part: Part; keys: K
   return { part: { ...(start ? { start: { ...start } } : {}), unread: answer.unread, truncated: answer.more }, keys };
 }
 
-// Unseen rows may come immediately after the last key of any partial
-// source. No key older than the earliest such cut is proven.
-class Prefix {
-  #cut: Key | null | undefined;
-  add(keys: readonly Key[]): void {
-    if (this.#cut === null) return;
-    const last = keys.at(-1);
-    if (!last) this.#cut = null;
-    else if (!this.#cut || newest(last, this.#cut) < 0) this.#cut = last;
+function keep(parts: Map<string, Part>, sources: Source<Key>[], available: (row: Key) => boolean) {
+  const rows = mergeHeads(sources, 100);
+  let shown = 0;
+  for (const row of rows) {
+    if (shown === 50 || !available(row)) break;
+    shown++;
   }
-  keep(parts: Map<string, Part>, keys: Key[], available: (row: Key) => boolean) {
-    const rows: Key[] = [];
-    let shown = 0;
-    for (const row of keys.sort(newest)) {
-      if (this.#cut !== null && (!this.#cut || newest(row, this.#cut) <= 0) && rows.length < shown + 50) {
-        if (shown === rows.length && shown < 50 && available(row)) shown++;
-        rows.push(row);
-      } else {
-        const part = parts.get(row.workspace);
-        if (part) parts.set(row.workspace, { ...part, truncated: true });
-      }
+  rows.length = Math.min(rows.length, shown + 50);
+  const retained = new Set(rows);
+  for (const source of sources) {
+    for (const row of source.rows) {
+      if (retained.has(row)) continue;
+      const part = parts.get(row.workspace);
+      if (part && !part.truncated) parts.set(row.workspace, { ...part, truncated: true });
     }
-    return { rows, shown };
   }
+  return { rows, shown };
 }
 
 /** Only successful workspace reads supply names. Discovery gaps survive as a bit. */
@@ -105,18 +98,16 @@ export function collectPage(
   complete: boolean,
   knownTimeouts?: ReadonlySet<string>,
 ): View {
-  const prefix = new Prefix();
+  const sources: Source<Key>[] = [];
   const parts = new Map<string, Part>();
-  const keys: Key[] = [];
   for (const [name, answer] of answers) {
     if (scope.workspace && scope.workspace !== name) continue;
     const { part, keys: entries } = read(scope, name, answer);
     parts.set(name, part);
-    if (answer.more) prefix.add(entries);
-    keys.push(...entries);
+    sources.push({ rows: entries, truncated: answer.more });
   }
   return describePage(
-    { revision: 0, complete, workspaces: parts, ...prefix.keep(parts, keys, () => true) },
+    { revision: 0, complete, workspaces: parts, ...keep(parts, sources, () => true) },
     scope,
     knownTimeouts,
   );
@@ -136,17 +127,25 @@ export function replacePage(
   const parts = new Map(previous.workspaces);
   parts.delete(name);
   const omitted = [...parts.values()].some((part) => part.truncated);
-  const prefix = new Prefix();
-  if (omitted) prefix.add(previous.rows);
-  const keys = previous.rows.filter((row) => row.workspace !== name);
+  // Removing one workspace preserves the choices between all other heads.
+  // Their merged prefix remains known even if one contributed no retained keys.
+  // If the removed workspace won the last comparison, it beat every
+  // unseen head. A fresh head from that same workspace still wins a tie.
+  const last = previous.rows.at(-1);
+  const sources: Source<Key>[] = [
+    {
+      rows: previous.rows.filter((row) => row.workspace !== name),
+      truncated: omitted,
+      ...(last?.workspace === name ? { unseenBefore: last.cursor.at } : {}),
+    },
+  ];
   const displayed = new Set(previous.rows.slice(0, previous.shown));
   if (answer) {
     const { part, keys: entries } = read(scope, name, answer);
     parts.set(name, part);
-    if (answer.more) prefix.add(entries);
-    keys.push(...entries);
+    sources.push({ rows: entries, truncated: answer.more });
   }
-  const kept = prefix.keep(parts, keys, (row) => row.workspace === name || displayed.has(row));
+  const kept = keep(parts, sources, (row) => row.workspace === name || displayed.has(row));
   const timeouts = knownTimeouts && new Set(knownTimeouts);
   timeouts?.delete(name);
   return describePage(
