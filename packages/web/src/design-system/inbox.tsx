@@ -17,6 +17,7 @@ export type InboxProps = {
   readonly person: string;
   readonly updated: string;
   readonly coverage: string;
+  readonly spokenCoverage: string;
   readonly unread?: number;
   readonly owner: boolean;
   readonly continuity?: string;
@@ -146,7 +147,12 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
             </header>
             <div class="mail-list">
               <div class={m.warning ? "coverage warning" : "coverage"}>
-                <span role="status">{m.coverage}</span>
+                <span role="status">
+                  <span data-count="" aria-hidden={m.spokenCoverage ? "true" : undefined}>
+                    {m.coverage}
+                  </span>
+                  <span class="spoken-count">{m.spokenCoverage}</span>
+                </span>
                 <a data-retry="" href={m.retry}>
                   Retry
                 </a>

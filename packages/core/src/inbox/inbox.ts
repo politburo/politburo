@@ -1348,7 +1348,9 @@ export async function personalRows(
   const filter = read.topology === undefined ? "" : ` AND ${personalTopology} = ?`;
   const scope = [mailbox, ...(read.topology === undefined ? [] : [read.topology])];
   const [count] = await tx.query(
-    `SELECT COUNT(*) AS unread FROM inbox i ${filter ? creation : ""} WHERE i.mailbox = ? AND i.${UNRECEIPTED}${filter}`,
+    `SELECT COUNT(*) AS unread FROM (
+       SELECT 1 FROM inbox i ${filter ? creation : ""} WHERE i.mailbox = ? AND i.${UNRECEIPTED}${filter} LIMIT 100
+     )`,
     scope,
   );
   const unread = z.object({ unread: z.int().nonnegative() }).parse(count).unread;

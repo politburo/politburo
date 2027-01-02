@@ -700,19 +700,27 @@ describe("a person's inbox without handover", () => {
   it("caps each page at fifty and only loads displayed bodies", async () => {
     const { send } = await team();
     await bind();
-    for (let i = 0; i < 51; i++) await send(`mail-${i}`, 10000 + i * 61000);
+    for (let i = 0; i < 101; i++) {
+      if (i === 99 || i === 100) expect((await page({ ...scope, limit: 1 })).unread).toBe(i);
+      await send(`mail-${i}`, 10000 + i * 61000);
+    }
     const queries: string[] = [];
     const result = await read({ ...scope, limit: 100 }, queries);
     if (!result.ok) throw new Error(result.error.code);
     expect(result.value.entries).toHaveLength(50);
-    expect(result.value.unread).toBe(51);
+    expect(result.value.unread).toBe(100);
+    expect(queries.find((query) => query.includes("COUNT(*) AS unread"))).toContain("LIMIT 100");
     expect(queries.filter((q) => q === "position stream")).toHaveLength(1);
     expect(queries.filter((q) => q === "topology stream")).toHaveLength(1);
     expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(50);
     const before = result.value.entries.at(-1)?.cursor;
     if (!before) throw new Error("Missing cursor");
-    const older = await page({ ...scope, before });
-    expect(older).toMatchObject({ more: false, entries: [{ body: "mail-0" }] });
+    const middle = await page({ ...scope, before });
+    expect(middle).toMatchObject({ unread: 100, more: true });
+    const last = middle.entries.at(-1)?.cursor;
+    if (!last) throw new Error("Missing middle cursor");
+    const older = await page({ ...scope, before: last });
+    expect(older).toMatchObject({ unread: 100, more: false, entries: [{ body: "mail-0" }] });
     const selected: string[] = [];
     expect(await select(older.entries[0]?.delivery ?? "", { queries: selected })).toEqual({
       ok: true,

@@ -71,6 +71,8 @@ const returned: PersonalMail = {
 };
 
 export const inboxSamples: readonly string[] = [
+  "count-large",
+  "count-partial",
   "partial",
   "revoked",
   "discovering",
@@ -105,6 +107,14 @@ export const inboxSamples: readonly string[] = [
   "thread-missing",
 ];
 export function sampleInbox(state: string): InboxView {
+  if (state === "count-large" || state === "count-partial") {
+    const partial = state === "count-partial";
+    const view = sampleInbox(partial ? "partial" : "live-row");
+    return {
+      ...view,
+      page: { ...view.page, more: true, count: { kind: partial ? "subtotal" : "known", unread: 123 } },
+    };
+  }
   if (state === "reader") return { ...sampleInbox("empty"), owner: false };
   if (state === "revoked") {
     const { scope, person } = sampleInbox("older");

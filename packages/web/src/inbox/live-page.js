@@ -21,10 +21,17 @@ export function watchPage(root, times) {
   const panes = root.querySelector(".mail-panes");
   const navigation = root.querySelector(".frame-navigation");
   const badge = root.querySelector(".frame-count");
-  function countBadge(unread, partial) {
-    badge.hidden = unread === null || (unread === 0 && !partial);
-    badge.textContent = unread === null ? "" : String(unread) + (partial ? " subtotal" : "");
+  function showCount(unread, partial, checking = false) {
+    const count = formatUnread(unread, partial);
+    badge.hidden = !count.badge;
+    badge.textContent = count.badge;
     badge.title = partial ? "Unread subtotal" : "Unread";
+    root.querySelector("[data-badge-label]").textContent = count.badgeLabel;
+    coverage.classList.toggle("warning", partial);
+    const visible = coverage.querySelector("[data-count]");
+    visible.textContent = checking ? "Checking unread count" : count.coverage;
+    visible.setAttribute("aria-hidden", String(Boolean(count.spoken)));
+    coverage.querySelector(".spoken-count").textContent = count.spoken;
   }
   const bar = root.querySelector(".live-state");
   const status = bar.querySelector("#status");
@@ -221,14 +228,8 @@ export function watchPage(root, times) {
       if (detail) detail.hidden = waiting;
       showDetail(detail && !waiting);
       // Counts, unconfirmed labels and paging links belong to the old scope.
-      coverage.querySelector("span:not([role])")?.remove();
-      countBadge(complete && !names.size ? 0 : null, !complete);
-      coverage.classList.toggle("warning", !complete);
-      coverage.querySelector('[role="status"]').textContent = !complete
-        ? "Coverage incomplete"
-        : names.size
-          ? "Checking unread count"
-          : "0 unread · Known workspaces";
+      coverage.querySelector(":scope > span:not([role])")?.remove();
+      showCount(complete && !names.size ? 0 : null, !complete, complete && names.size > 0);
       older?.remove();
       older = null;
       if (!complete) list.querySelector(".mail-empty")?.remove();
@@ -285,12 +286,7 @@ export function watchPage(root, times) {
         older?.remove();
         older = null;
       }
-      countBadge(change.unread, change.warning);
-      coverage.classList.toggle("warning", change.warning);
-      coverage.querySelector('[role="status"]').textContent =
-        change.unread === null
-          ? "Coverage incomplete"
-          : `${change.unread} unread ${change.warning ? "subtotal · Coverage incomplete" : "· Known workspaces"}`;
+      showCount(change.unread, change.warning);
       if (change.workspace === selected && doc && delivery) updateDetail(doc);
       times();
       if (action && !active.isConnected) document.getElementById(action)?.focus({ preventScroll: true });
@@ -300,7 +296,7 @@ export function watchPage(root, times) {
       }
     },
     full(again) {
-      const count = coverage.querySelector('[role="status"]');
+      const count = coverage.querySelector("[data-count]");
       if (count.textContent === "Checking unread count") count.textContent = "Refresh for unread count";
       message("Not live · Workspace full. Automatic updates paused there.", again);
     },
