@@ -2,6 +2,16 @@
 // as navigation. A socket frame cannot provide markup or an action.
 export function watchPage(root, times) {
   const params = new URL(location.href).searchParams;
+  // Inline reply results keep the POST URL. Take the selected address and
+  // history from the same rendered thread as its ordinary actions.
+  const threadPath = root.querySelector(".mail-detail")?.dataset.thread;
+  if (threadPath) {
+    const thread = new URL(threadPath, location.origin).searchParams;
+    for (const key of ["in", "delivery", "everything", "history"]) {
+      if (thread.has(key)) params.set(key, thread.get(key));
+      else params.delete(key);
+    }
+  }
   const scope = new URL("/workspaces", location.origin);
   for (const [key, value] of params)
     if (value && ["workspace", "topology", "before"].includes(key)) scope.searchParams.append(key, value);
@@ -135,7 +145,10 @@ export function watchPage(root, times) {
         replacement.querySelector(".thread-bar").append(receipt);
       }
       const notice = thread.querySelector(':scope > p[role="status"]');
-      if (notice) replacement.querySelector(".thread-bar").after(notice);
+      if (notice) {
+        replacement.querySelector(':scope > p[role="status"]')?.remove();
+        replacement.querySelector(".thread-bar").after(notice);
+      }
       const added =
         replacement.querySelectorAll(".thread-item").length > thread.querySelectorAll(".thread-item").length;
       // Keep the editor mounted. Its existing signed attempt belongs to

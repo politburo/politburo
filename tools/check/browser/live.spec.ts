@@ -5,8 +5,8 @@ const origin = "https://inbox.invalid";
 function file(path: string) {
   return readFileSync(new URL(path, import.meta.url), "utf8");
 }
-const asset = "../../../../packages/web/src/inbox/";
-const fixture = file("./fixture.html");
+const asset = "../../../packages/web/src/inbox/";
+const fixture = file("./live-fixture.html");
 
 async function setup(page: Page, names = ["a"], shared = false) {
   const frames = new Map<string, WebSocketRoute>();

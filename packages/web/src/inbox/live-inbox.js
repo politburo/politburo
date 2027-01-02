@@ -266,7 +266,7 @@ export function followInbox(scope, view) {
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("pagehide", leave);
   window.addEventListener("pageshow", restore);
-  void start();
+  visibility();
   return () => {
     ended = true;
     stop();

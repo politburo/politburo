@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { webCommand } from "../web-command.ts";
+import { webCommand } from "./web-command.ts";
 
 const origin = "http://127.0.0.1:4174";
 const owner = "browser-test-only-synthetic-owner-12345";
@@ -319,5 +319,73 @@ for (const changed of [false, true]) {
     await page.locator("[data-live-retry]").click();
     await expect(status).toContainText("Current at");
     await expect(picker).toHaveValue(changed ? "" : "shop", { timeout: 1000 });
+  });
+}
+
+for (const scenario of ["reply", "notice", "background"]) {
+  test(`rendered inbox on a fresh read: ${scenario}`, async ({ page, request }) => {
+    const sample = await request.get("/gallery/reply/live-thread");
+    expect(sample.ok()).toBe(true);
+    const html = (await sample.text())
+      .replace('data-controller="inbox"', 'data-controller="inbox" data-reader="example"')
+      .replace(/(<header class="thread-bar"[\s\S]*?<\/header>)/, '$1<p role="status">Receipt recorded</p>');
+    if (scenario === "background") {
+      await page.addInitScript(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+    }
+    let refused = false;
+    let detail: string | null = null;
+    await page.routeWebSocket("**/*", () => {});
+    await page.route("**/workspaces?*", async (route) => {
+      const req = route.request();
+      const action = new URL(req.url()).searchParams.get("live");
+      if (!action) return route.fulfill({ contentType: "text/html", body: html });
+      if (action === "open") {
+        if (scenario === "background") return route.fulfill({ status: 503 });
+        return route.fulfill({
+          json: {
+            coverage: "known",
+            continuity: "example",
+            form: { page: "example", revision: 0, csrf: "" },
+            refresh: "/workspaces?live=refresh",
+            sockets: refused ? [] : [{ workspace: "shop", address: "/socket/shop" }],
+          },
+        });
+      }
+      detail = new URLSearchParams(req.postData() ?? "").get("delivery");
+      return route.fulfill({
+        json: {
+          workspace: "shop",
+          parent: 0,
+          parentProof: "",
+          form: { page: "example", revision: 1, csrf: "" },
+          rows: [{ workspace: "shop", delivery: "one" }],
+          fragment: html,
+          unread: 1,
+        },
+      });
+    });
+    await page.goto(scenario === "reply" ? "/workspaces?reply=1" : "/workspaces?in=shop&delivery=one&report=example");
+    if (scenario === "background") {
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { value: false });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await expect(page.locator("[data-live-retry]")).toBeVisible();
+      await expect(page.locator(".mail-panes")).toBeHidden({ timeout: 1000 });
+      return;
+    }
+    await expect(page.locator("#status")).toContainText("Current at");
+    if (scenario === "notice") {
+      await expect(page.locator('.thread > p[role="status"]')).toHaveCount(1, { timeout: 1000 });
+      return;
+    }
+    expect.soft(detail).toBe("one");
+    await expect(page.locator(".mail-detail")).toBeVisible();
+    refused = true;
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect(page.locator(".mail-detail")).toHaveCount(0, { timeout: 1500 });
   });
 }

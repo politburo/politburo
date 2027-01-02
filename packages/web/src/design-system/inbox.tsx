@@ -163,7 +163,11 @@ export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Ele
           )}
         </section>
         {selected !== undefined ? (
-          <section class="mail-detail" aria-labelledby={m.thread ? "thread-title" : "message"}>
+          <section
+            class="mail-detail"
+            data-thread={m.thread?.action}
+            aria-labelledby={m.thread ? "thread-title" : "message"}
+          >
             <div class="message-inner">
               {m.thread && typeof selected === "object" ? (
                 <Thread model={m.thread} back={`${m.back}#${selected.id}`} />
