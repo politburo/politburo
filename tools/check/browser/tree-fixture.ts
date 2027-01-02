@@ -4,7 +4,14 @@ import { webCommand } from "./web-command.ts";
 export const origin = "http://127.0.0.1:4174";
 const owner = "Owner browser-test-only-synthetic-owner-12345";
 
-export async function fixture(workspace: string) {
+type TreeFixture = {
+  position: string;
+  replace(): Promise<unknown>;
+  fill(): Promise<void>;
+  remove(): Promise<void>;
+  answer(): Promise<unknown>;
+};
+export async function fixture(workspace: string): Promise<TreeFixture> {
   async function call<T>(operation: string, body: Record<string, unknown>, authorization = owner) {
     const response = await fetch(`${origin}/w/${workspace}/v1/${operation}`, {
       method: "POST",
@@ -83,7 +90,7 @@ export async function fixture(workspace: string) {
   };
 }
 
-export async function enter(page: Page) {
+export async function enter(page: Page): Promise<void> {
   const path = await webCommand(origin, owner.slice(6));
   await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
   await page.goto(`${origin}/open-inbox`).catch(() => {
