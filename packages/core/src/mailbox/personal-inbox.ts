@@ -61,6 +61,7 @@ export type PersonalInbox = {
   readonly closedAt?: Instant;
   readonly entries: readonly PersonalMail[];
   readonly more: boolean;
+  /** Across both segments. 100 means 100 or more. */
   readonly unread: number;
 };
 

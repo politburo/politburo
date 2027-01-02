@@ -139,7 +139,7 @@ function merge(answers: ReadonlyMap<string, Contribution>, before: Boundaries) {
   const sources: Source<PersonalMail>[] = [];
   let total = 0;
   for (const answer of answers.values()) {
-    unread += answer.unread;
+    unread = Math.min(100, unread + answer.unread);
     more ||= answer.more;
     const rows: PersonalMail[] = [];
     const seen = new Set<string>();

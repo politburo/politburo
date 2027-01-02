@@ -207,3 +207,18 @@ it("can refresh a full page from one workspace while another head remains unseen
   expect(unknown.shown).toBe(0);
   expect(unknown.gap).toBe(true);
 });
+
+it("caps the live total and recovers an exact subtotal after a replacement", () => {
+  const start = collectPage(
+    scope,
+    new Map([
+      ["a", { ...answer("a", 20, 1), unread: 90 }],
+      ["b", { ...answer("b", 30, 1), unread: 25 }],
+    ]),
+    false,
+  );
+  expect(start.unread).toBe(100);
+  const next = replacePage(start, "b", { ...answer("b", 31, 1), unread: 9 }, scope);
+  expect(next.warning).toBe(true);
+  expect(next.unread).toBe(99);
+});

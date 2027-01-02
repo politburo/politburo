@@ -1,6 +1,7 @@
 import type { Child } from "hono/jsx";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import { TeamMark } from "./team-mark.tsx";
+import { formatUnread } from "./unread.js";
 
 type FrameProps = {
   readonly person: string;
@@ -17,6 +18,7 @@ type FrameProps = {
 };
 
 export function Sidebar(m: FrameProps): JSX.Element {
+  const count = formatUnread(m.unread, !!m.partial);
   return (
     <aside id="sidebar" tabindex={-1} aria-label="Navigation">
       <div class="frame-brand">
@@ -42,14 +44,19 @@ export function Sidebar(m: FrameProps): JSX.Element {
         </svg>
         Inbox
         {m.active && (
-          <span
-            class="frame-count"
-            hidden={m.unread === undefined || (m.unread === 0 && !m.partial)}
-            title={m.partial ? "Unread subtotal" : "Unread"}
-          >
-            {m.unread}
-            {m.partial && m.unread !== undefined ? " subtotal" : ""}
-          </span>
+          <>
+            <span
+              class="frame-count"
+              aria-hidden="true"
+              hidden={!count.badge}
+              title={m.partial ? "Unread subtotal" : "Unread"}
+            >
+              {count.badge}
+            </span>
+            <span class="spoken-count" data-badge-label="">
+              {count.badgeLabel}
+            </span>
+          </>
         )}
       </a>
       {m.tools}

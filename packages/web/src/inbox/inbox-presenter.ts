@@ -1,5 +1,6 @@
 import { type PersonalDelivery, type PersonalMail, type Secret, visibleLine } from "@politburo/core";
 import type { InboxProps } from "../design-system/inbox.tsx";
+import { formatUnread } from "../design-system/unread.js";
 import { treePath } from "../workspace-tree/query.ts";
 import type { InboxPage } from "./combined.ts";
 import type { ConversationView } from "./conversation.ts";
@@ -60,18 +61,18 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
         : selection
           ? letter(selection.entry, { closed: selection.closedAt !== undefined, today })
           : undefined;
+  const count = formatUnread(
+    page.count.kind === "unavailable" ? undefined : page.count.unread,
+    page.count.kind !== "known",
+  );
   return {
     person: visibleLine(view.person),
     updated: now.toISOString(),
     ...(view.continuity ? { continuity: view.continuity } : {}),
     owner: view.owner === true,
     ...(page.count.kind === "unavailable" ? {} : { unread: page.count.unread }),
-    coverage:
-      page.count.kind === "unavailable"
-        ? "Coverage incomplete"
-        : page.count.kind === "subtotal"
-          ? `${page.count.unread} unread subtotal · Coverage incomplete`
-          : `${page.count.unread} unread · Known workspaces`,
+    coverage: count.coverage,
+    spokenCoverage: count.spoken,
     warning: page.count.kind !== "known",
     workspaces: page.admitted,
     teams: page.admitted.map((name) => ({ name: visibleLine(name), href: treePath(name) })),

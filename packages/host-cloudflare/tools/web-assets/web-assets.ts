@@ -41,7 +41,12 @@ export function bundledAssetsModule(): string {
       .join("\n")
       .replace("./stimulus.js", `/assets/stimulus-${hash(stimulus.body)}.js`);
   }
-  const inbox = controllers("inbox/live-inbox.js", "inbox/live-page.js", "inbox/inbox-controller.js");
+  const inbox = controllers(
+    "design-system/unread.js",
+    "inbox/live-inbox.js",
+    "inbox/live-page.js",
+    "inbox/inbox-controller.js",
+  );
   const tree = controllers("workspace-tree/tree-controller.js");
   const passkeys = passkeyAssets(`/assets/stimulus-${hash(stimulus.body)}.js`);
   const assets: readonly Asset[] = [

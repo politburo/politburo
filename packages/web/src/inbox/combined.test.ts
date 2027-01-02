@@ -250,10 +250,10 @@ it("retries from the third page's starts and advances only rows still shown afte
   const two = read(one.older, false);
   const three = read(two.older, false);
   expect(three.older.get("b")).toEqual(start);
-  expect(three.count).toEqual({ kind: "subtotal", unread: 151 });
+  expect(three.count).toEqual({ kind: "subtotal", unread: 100 });
   const retry = read(three.retry.before, true);
   expect(retry.entries.slice(0, 3)).toEqual([...b.entries.slice(1), three.entries[0]]);
-  expect(retry.count).toEqual({ kind: "known", unread: 154 });
+  expect(retry.count).toEqual({ kind: "known", unread: 100 });
   expect(retry.more).toBe(true);
   const last = read(retry.older, true);
   expect(last.more).toBe(false);

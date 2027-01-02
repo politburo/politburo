@@ -48,7 +48,7 @@ export function describePage(page: PageKeys, scope?: Scope, knownTimeouts?: Read
     unread:
       !complete && workspaces.size === 0
         ? undefined
-        : [...workspaces.values()].reduce((sum, part) => sum + part.unread, 0),
+        : [...workspaces.values()].reduce((sum, part) => Math.min(100, sum + part.unread), 0),
     empty: !warning && rows.length === 0,
     older: navigable && shown > 0 && (truncated || rows.length > shown) ? before : undefined,
   };
