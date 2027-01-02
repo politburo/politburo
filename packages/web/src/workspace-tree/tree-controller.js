@@ -103,4 +103,6 @@ class TreeController extends Controller {
     if (!branch.open && branch.contains(this.lastFocus)) branch.querySelector("summary").focus();
   }
 }
-Application.start().register("tree", TreeController);
+const app = Application.start();
+app.register("tree", TreeController);
+app.register("reply", ReplyController);
