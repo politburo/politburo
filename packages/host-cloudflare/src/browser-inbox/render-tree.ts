@@ -1,11 +1,11 @@
 import { landingPage, PAGE_HEADERS, readTreeQuery, treePage, withMePath } from "@politburo/web";
-import type { Session } from "../browser-inbox/browser-inbox.ts";
-import { proof } from "../browser-inbox/form-proof.ts";
-import type { InboxReports } from "../browser-inbox/reports.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
-import { type Attempt, compose, recovery, submitSend } from "./send.ts";
+import type { Session } from "./browser-inbox.ts";
+import { proof } from "./form-proof.ts";
+import type { InboxReports } from "./reports.ts";
+import { type Attempt, compose, recovery, submitSend } from "./tree-send.ts";
 
 const assets = { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path };
 function failure(status: number): Response {

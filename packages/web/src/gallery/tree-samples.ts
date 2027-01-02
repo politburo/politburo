@@ -108,7 +108,23 @@ export const sampleTree: WorkspaceTree = {
   ],
 };
 
-export function sampleHistory({ scope, before }: TreeQuery): BrowserConversation | undefined {
+export function sampleSendTree(example?: string): WorkspaceTree {
+  if (example !== "vacant" && example !== "earlier") return sampleTree;
+  return {
+    ...sampleTree,
+    topologies: sampleTree.topologies.map((t) => ({
+      ...t,
+      positions: t.positions.map((row): TreePosition => {
+        if (row.id !== "proofreader") return row;
+        if (example === "earlier") return { ...row, generation: 2 };
+        const { generation: _generation, lastHeardAt: _heard, ...vacant } = row;
+        return { ...vacant, state: "vacant" };
+      }),
+    })),
+  };
+}
+
+export function sampleHistory({ scope, before }: TreeQuery, example?: string): BrowserConversation | undefined {
   if (!scope || (scope.topology && scope.topology !== document.topology)) return undefined;
   const base = { admissionTopology: document.topology };
   const older = { scope: "e".repeat(64), incoming: 9, outgoing: 6 };
@@ -166,5 +182,27 @@ export function sampleHistory({ scope, before }: TreeQuery): BrowserConversation
       },
     ],
   };
-  return { ...base, entries: before ? [incoming] : [incoming, answer] };
+  const entries = before ? [incoming] : [incoming, answer];
+  if (example === "sent" || example === "waiting") {
+    const sent = checked(messageId("cover"));
+    entries.push({
+      ...answer,
+      sequence: 11,
+      message: sent,
+      body: "Please check the new cover.",
+      createdAt: at,
+      deliveries: [
+        {
+          recipient,
+          key,
+          delivery: checked(deliveryId("cover")),
+          message: sent,
+          cursor: 11,
+          kind: "inform",
+          state: "created",
+        },
+      ],
+    });
+  }
+  return { ...base, entries };
 }

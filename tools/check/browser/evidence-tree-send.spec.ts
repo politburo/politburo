@@ -59,7 +59,17 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
       const video = page.video();
       await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
-        if (url.origin !== baseURL || route.request().method() !== "GET") return route.abort();
+        if (url.origin !== baseURL) return route.abort();
+        if (url.pathname === "/workspaces/tree" && route.request().method() === "POST") {
+          const fields = new URLSearchParams(route.request().postData() ?? "");
+          const action = fields.get("action");
+          const next =
+            action === "send" ? "pending" : action === "check" ? "retry" : action === "retry" ? "sent" : undefined;
+          const body = next && sources.get(next);
+          if (!body || fields.get("body") !== "Please check the new cover.") return route.abort();
+          return route.fulfill({ contentType: "text/html", body });
+        }
+        if (route.request().method() !== "GET") return route.abort();
         if (width === 320 && url.pathname === "/gallery.css") {
           const response = await route.fetch();
           return route.fulfill({
@@ -99,6 +109,7 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
         await page.goto(root + name);
         if (name === "earlier")
           await expect(composer.getByRole("button", { name: "Check result for session 1" })).toBeVisible();
+        if (name === "vacant") await expect(page.locator(".tree-history")).toContainText("Nobody bound");
         if (name === "before") await expect(composer).toHaveCount(0);
         else await expect(composer).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
@@ -116,19 +127,20 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
         await page.keyboard.press("Tab");
         await expect(composer.getByRole("button", { name: "Send message" })).toBeFocused();
         await still("filled");
-        for (const state of [
-          "pending",
-          "retry",
-          "sent",
-          "numbered",
-          "closed",
-          "waiting",
-          "reference",
-          "refused",
-          "vacant",
-          "inform",
-          "earlier",
-        ]) {
+        for (const [button, state] of [
+          ["Send message", "pending"],
+          ["Check result", "retry"],
+          ["Retry identical message", "sent"],
+        ] as const) {
+          await composer.getByRole("button", { name: button }).click();
+          await expect(composer.locator("[data-state]")).toHaveAttribute("data-state", state);
+          await expect(page.locator(".thread .body").filter({ hasText: "Please check the new cover." })).toHaveCount(
+            state === "sent" ? 1 : 0,
+          );
+          await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
+          if (width !== 1366 || state === "sent") await still(state);
+        }
+        for (const state of ["numbered", "closed", "waiting", "reference", "refused", "vacant", "inform", "earlier"]) {
           if (width === 1366 && !["sent", "numbered"].includes(state)) continue;
           await show(state);
         }

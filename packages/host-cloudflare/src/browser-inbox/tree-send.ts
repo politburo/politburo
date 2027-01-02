@@ -7,9 +7,9 @@ import {
   type WorkspaceTree,
 } from "@politburo/core";
 import { PAGE_HEADERS, type ReplyView } from "@politburo/web";
-import type { Session } from "../browser-inbox/browser-inbox.ts";
-import { proof } from "../browser-inbox/form-proof.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
+import type { Session } from "./browser-inbox.ts";
+import { proof } from "./form-proof.ts";
 
 export type Address = {
   workspace: string;
@@ -41,7 +41,7 @@ function matches(given: string, expected: Secret<string>) {
 
 // The tab can find a pending send after takeover, without sharing fields
 // with the successor. This proof authorizes only an outcome read.
-export async function recovery(session: Session, address: Address) {
+export async function recovery(session: Session, address: Address): Promise<{ prefix: string; check: Secret<string> }> {
   const scope = [address.workspace, address.topology, address.position];
   return {
     prefix: (await proof(session, ["tree-send-tab", ...scope])).reveal(),
