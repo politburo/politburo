@@ -15,7 +15,7 @@ Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The
 | Storage: async, one transaction per operation, SQLite dialect | The Durable Object's built-in SQLite |
 | Wake: "call me at time T" | The earliest time asked for, kept in the object's storage, with the object's alarm set for it |
 | Notify: "tell position X it has mail" | Ends the object's holds on the position's waiting receives; hibernating WebSockets where the transport allows |
-| [PageHints](../decisions/635-page-hints.md) for a person’s open pages | Uses `silentPageHints` until live reads are available |
+| [PageHints](../decisions/635-page-hints.md) for a person’s open pages | Uses [hibernating page sockets](../decisions/635-page-sockets.md) in the local harness and `silentPageHints` when none are open |
 | Identity: a verified person or account for each request | The deployment's owner token now; next, person tokens the owner issues, read through a directory of the deployment's people, and a one-use link and passkeys with the web view (26 Dec 2026, see "People of a deployment"; 30 Dec 2026, #569) |
 | Secrets: a named secret | Each workspace's credential key, derived from one Worker secret |
 | Runner: run a short-lived CLI process | A container or small runner service beside the Worker; needed only if the push method is enabled |
@@ -207,6 +207,38 @@ Apply, hand-over, ending a drain or session, and group replacement can run retur
 
 ### Cost and failure
 
-[PageChanges](../../packages/core/src/handler/page-changes.ts) uses the already loaded delivery for a handover or acknowledgement and the fresh events for the other parties. It makes no writes. Only a change to workspace closure needs an extra read with hints enabled. It reads the role streams after commit. Storage alone or the silent default skips even that work. The [choice test](../../packages/core/src/mailbox/personal-inbox.test.ts) compares SQL statements and SQLite changes with and without hints for both a new receipt and an unchanged choice.
+[PageChanges](../../packages/core/src/handler/page-changes.ts) uses the already loaded delivery for a handover or acknowledgement and the fresh events for the other parties. It makes no writes. Only a change to workspace closure needs an extra read with hints enabled. It reads the role streams after commit. Storage alone or the silent default skips even that work. The workspace checks for open pages inside each serialized write attempt, including commands run by an alarm. A page that catches up before the write is already listening at this check. One arriving later reads after the transaction ends. A host without this ordering must omit the optional check. If the check throws, tracking continues. The [choice test](../../packages/core/src/mailbox/personal-inbox.test.ts) compares SQL statements and SQLite changes with and without hints for both a new receipt and an unchanged choice.
 
 A failed lookup or notification cannot undo a commit or change its answer. The core starts each notification independently, handles throws and rejections and never waits for delivery. The host manages the lifetime of asynchronous work. A stalled recipient cannot delay the next notification, a required wake or a command response. Late, missing or repeated hints never supply mail. [The host](../decisions/635-page-hints.md) must check access before routing, and the next read checks again. The contract itself requires no transport or event format change.
+
+## Page sockets beside waiting receives
+
+Only the local test harness opens a [page socket](../../packages/host-cloudflare/src/page-sockets/page-sockets.ts). The Worker exposes no upgrade route and the page opens no connection. A Durable Object can transfer a WebSocket in a response to `fetch`. Trying the same response over ordinary RPC failed with a DataCloneError. The harness calls the workspace object's private path directly.
+
+### What survives eviction
+
+Each tab has its own hibernating socket, tagged `page:`. Position ids cannot contain a colon. A position lookup therefore misses pages and the all-position count skips them before examining receive deadlines. Page traffic makes no receive, heartbeat or presence entry. Incoming data closes a page. The only outgoing application frame is the word `changed`.
+
+An upgrade requires the exact web origin, a current browser session and a role in this workspace. The attachment holds the internal random session row id, the person in this workspace and the expiry. The row id cannot sign anyone in. It never appears in a URL, log, frame or browser input. Two tabs of one session share the lookup key but close independently.
+
+On a matching hint the directory checks the row, expiry and current identity binding. The workspace checks the role again. A single hint shares those checks across tabs of the same session. A missing grant or a failed check closes the affected socket without sending mail. An idle socket can outlast sign-out until the next use. No timer wakes it. Only a fresh authorised read supplies content. A reconnect needs that read even if no hint arrives.
+
+### How many can wait?
+
+The initial limit is ten page sockets per workspace, the largest cohort in the experiment. Each extra tab adds a socket and an authority check on upgrade. Ten distinct sessions can also require ten checks on a change. At capacity, discard expired attachments and refuse the newest request with 429 if still full. Keep every other tab and the independent 1,000 receive slots. A refused reader can refresh. The [local measurements](https://github.com/politburo/politburo/issues/635#issuecomment-8294161996) with the [settled harness](https://github.com/politburo/politburo/blob/17cc11edff98b34dbe5b30a9bd4a28bd7fae2175/packages/host-cloudflare/src/page-sockets/page-sockets.test.ts) include the directory’s membership checks. Ten tabs sharing one session used five directory statements and twelve row reads per hint. Ten distinct sessions for the same person used fifty statements and 120 reads. An eleventh upgrade got 429 while the original waiting receive stayed open. This conservative limit leaves headroom for receives. It does not estimate the platform maximum.
+
+After membership discovery settled, a reconnect on the local owner fixture used 13 directory statements and read 73 rows. A checked read used 12 statements and read 72 rows. Nine rows are recorded schema steps, 58 come from the SQLite catalog, three from the session, user and identity binding, and two from the discovery checks. A reconnect adds one expiry lookup. A check during routing skips the catalog. These costs were constant at one, ten and fifty sessions with one workspace, then five and fifty workspaces with fifty sessions. No rows were written. The earlier measurements at `0f28c95` predate membership discovery and used a different catalog path.
+
+### How to repeat the measurement
+
+From the repository root run the [Workers pool test](../../packages/host-cloudflare/src/page-sockets/page-sockets.test.ts).
+
+```sh
+POLITBURO_PAGE_SAMPLE=hour pnpm exec vitest run --silent=false --disableConsoleIntercept page-sockets.test.ts -t 'samples quiet'
+```
+
+Use `short` for a rehearsal with one workspace per cohort and five-second holds. The hour run uses separate groups of one, five and fifty workspaces, each at zero, one and ten tabs. Each workspace has one real held receive. Before opening the holds, run the workspace and directory alarms. Verify that every report reached the directory, the scan finished, no report is pending and no alarm remains scheduled. Fail on any alarm or directory activity during silence. The driver marks each receive as the Worker would and renews it on common five-minute boundaries. The object subtracts time spent checking mail from its reply. The quiet holds bypass public Worker forwarding. Object counters exclude forwarding. Setup and delivery wall times include calls through `exports.default.fetch`. No phase runs the CLI.
+
+The driver measures setup, silence and recovery separately. During silence only the listener driver contacts workspaces. The counters record first observed instances, method entries including nested calls, elapsed handler milliseconds, storage method calls, SQL statements and cursor rows. The storage total includes each transaction call and the operations on its callback handle on every attempt. The nested count breaks out those handle operations. Earlier samples counted only outer calls. Handler times overlap. The directory is shared and counted separately. Record the quiet counters before contacting any workspace. First deliver a message directly, check each tab and make one authorised inbox read per workspace, including controls. Then, in a separate phase, inspect the sockets in each object, force eviction, deliver a second message and repeat the read. Require at least as many newly observed workspace instances as workspaces in each forced cohort. The second read covers two messages. Even with eviction omitted, the second phase used one more SQL statement and read six more rows per workspace in rehearsal. The difference between phases does not isolate eviction cost. Close holds at the end. The test pool refuses to evict an already inactive object, so a forced eviction must follow an active call. Tests separately cover bursts, disconnection, refusal, lost access and reconnect.
+
+Local eviction demonstrates resumption. The local runtime supplies neither natural sleep nor awake duration. The deployment lead must measure both before enabling automatic connections.

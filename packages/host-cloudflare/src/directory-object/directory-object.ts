@@ -14,6 +14,7 @@ import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES, PASSKEY_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { logFault, routeUnknown } from "../host-answer/host-answer.ts";
+import type { PageReader } from "../page-sockets/page-sockets.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { MembershipReport } from "../workspace-object/membership-report.ts";
 import { inboxCandidates } from "./inbox-candidates.ts";
@@ -401,6 +402,20 @@ export class DirectoryObject extends DurableObject {
     const retry = progress.pending.length > 0;
     if (retry) this.#searches.set(session.id, { progress });
     return { person: session.person, workspaces: progress.admitted, unconfirmed: progress.unconfirmed, retry };
+  }
+
+  async startPage(request: Request): Promise<PageReader | undefined> {
+    const { browserSession, pageReader } = await import("../browser-sign-in/directory-sign-in.ts");
+    return this.#open(async () => {
+      const directory = { sql: this.ctx.storage.sql, env: this.env };
+      const session = await browserSession(directory, request);
+      return session ? pageReader(directory, session.id) : undefined;
+    });
+  }
+
+  async currentPage(id: string): Promise<PageReader | undefined> {
+    const { pageReader } = await import("../browser-sign-in/directory-sign-in.ts");
+    return this.#open(() => pageReader({ sql: this.ctx.storage.sql, env: this.env }, id));
   }
 
   async browserViewer(request: Request): Promise<string | undefined> {

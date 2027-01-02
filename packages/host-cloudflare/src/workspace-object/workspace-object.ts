@@ -35,7 +35,6 @@ import {
   type SqlValue,
   type StorageTransaction,
   serveHttp,
-  silentPageHints,
   type TellPeople,
   topologyApplied,
   unavailableRunner,
@@ -63,6 +62,7 @@ import {
 } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import { PAGE_TAG, PageSockets } from "../page-sockets/page-sockets.ts";
 import { logPassedOver } from "../passed-over/passed-over.ts";
 import { collectionLeft, heldRequestOf, holdReceive, SocketHolds } from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
@@ -88,13 +88,23 @@ const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
  */
 export class WorkspaceObject extends DurableObject {
   readonly storage: DurableObjectStorageAdapter;
-  readonly pageHints: Host["pageHints"] = silentPageHints;
+  readonly #pages: PageSockets;
+  get pageHints(): Host["pageHints"] {
+    return this.#pages;
+  }
+
   /** The receives held now, as the platform's sockets, and the object's notify. */
   readonly holds: SocketHolds;
   readonly #wake: ObjectWake;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
+    const directory = () => env.DIRECTORY?.getByName(DIRECTORY_NAME);
+    this.#pages = new PageSockets(ctx, {
+      start: async (request) => directory()?.startPage(request),
+      current: async (id) => directory()?.currentPage(id),
+      admits: (person) => this.admitsViewer(person),
+    });
     this.holds = new SocketHolds(ctx, () => Date.now());
     this.storage = new DurableObjectStorageAdapter(
       ctx.storage,
@@ -167,6 +177,8 @@ export class WorkspaceObject extends DurableObject {
    * opened.
    */
   override async fetch(given: Request): Promise<Response> {
+    // Object-only upgrade. The Worker exposes no route to this path.
+    if (new URL(given.url).pathname === "/private/page-socket") return this.#pages.subscribe(given, this.env);
     // Kept outside the try, so a directory that fails once the name is
     // claimed still has the claim released where nothing was applied.
     let claimed: { readonly workspace: WorkspaceId; readonly claimId: string } | undefined;
@@ -236,7 +248,14 @@ export class WorkspaceObject extends DurableObject {
   override webSocketClose(socket: WebSocket): void {
     // A peer close puts a hibernatable socket in CLOSING before this
     // callback. It still needs our close frame to finish the handshake.
-    socket.close(1000, "the Worker ended the hold");
+    // At teardown a peer may already be detached. Its tags are no longer
+    // available, and both kinds of socket need the same close frame.
+    socket.close(1000);
+  }
+
+  /** A page only listens. It cannot issue a command on the socket. */
+  override webSocketMessage(socket: WebSocket): void {
+    if (this.ctx.getTags(socket).includes(PAGE_TAG)) socket.close(1008);
   }
 
   /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
