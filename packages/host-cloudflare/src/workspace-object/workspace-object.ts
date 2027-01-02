@@ -278,8 +278,19 @@ export class WorkspaceObject extends DurableObject {
     if (!(await topologyApplied(this.storage))) return undefined;
     const { now } = callContext();
     await this.#openWorkspace(now);
-    const tree = await workspaceTree(this, { person, now });
-    if (!tree || !scope) return tree;
+    // The first read can check whether to offer a separate position link.
+    // Never use that address as the default, even for a vacant position.
+    const latest =
+      scope?.topology && scope.position && !before ? { topology: scope.topology, position: scope.position } : undefined;
+    const first = await workspaceTree(this, {
+      person,
+      now,
+      ...(latest
+        ? { selection: { topology: latest.topology, to: { kind: "position", position: latest.position } } }
+        : {}),
+    });
+    if (!first || !scope) return first;
+    const { target: numbered, ...tree } = first;
     const topology = tree.topologies.find((t) => t.name === scope.topology);
     if (
       (scope.topology && !topology) ||
@@ -299,13 +310,19 @@ export class WorkspaceObject extends DurableObject {
     if (!topology || !row || before || row.state === "retired") return result;
     // Check each offered address independently. The send checks the exact
     // selection again, even if a replacement overtakes this page.
-    const check = async (to: NonNullable<WorkspaceTree["target"]>["to"]) =>
-      (await workspaceTree(this, { person, now, selection: { topology: topology.name, to } }))?.target;
     const target =
       row.generation === undefined
         ? undefined
-        : await check({ kind: "session", position: row.id, generation: row.generation });
-    const numbered = row.group === undefined ? await check({ kind: "position", position: row.id }) : undefined;
+        : (
+            await workspaceTree(this, {
+              person,
+              now,
+              selection: {
+                topology: topology.name,
+                to: { kind: "session", position: row.id, generation: row.generation },
+              },
+            })
+          )?.target;
     return { ...result, ...(target ? { target } : {}), ...(numbered ? { numbered } : {}) };
   }
 
