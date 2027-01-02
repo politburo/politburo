@@ -1055,8 +1055,10 @@ function formOf(tab: Live, fields: Record<string, string> = {}) {
 it("keeps two tabs independent after silence and refreshes just the authorised contribution", async () => {
   const { read, post, inboxFor, refused, offline, turns } = fixture();
   const open = async (): Promise<Live> => JSON.parse(await read("?live=open&topology=original"));
+  expect(turns.size).toBe(0);
   const first = await open(),
     second = await open();
+  expect(turns.size).toBe(0);
   expect(first.sockets).toEqual([{ workspace: "known", address: "/workspaces?live=socket&workspace=known" }]);
   expect(first.form.page === second.form.page).toBe(false);
   expect(JSON.stringify(first)).not.toContain(entry.body);
@@ -1119,4 +1121,15 @@ it("removes a refused workspace, and discards a read if the session ends in flig
   const invalid = await post(formOf(tab), tab.refresh);
   expect(invalid.status).toBe(401);
   expect(await invalid.text()).toBe("");
+});
+
+it("excludes unchecked navigation and preserves a form response already in progress", async () => {
+  const { turns, session, read } = fixture(["known", "private-name"], true);
+  const viewer = await session();
+  if (!viewer) throw new Error("Missing test session");
+  const turn = { progress: undefined };
+  turns.set(viewer.id, turn);
+  const raw = await read(`?live=open&before=private-name:${"a".repeat(64)}:100:10`);
+  expect(turns.get(viewer.id) === turn).toBe(true);
+  expect(raw.includes("private-name")).toBe(false);
 });

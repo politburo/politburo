@@ -136,6 +136,7 @@ export async function updatePage(
     {
       form: next,
       parent: previous.revision,
+      parentProof: csrf,
       workspace,
       removed: !view.workspaces.has(workspace),
       entries,

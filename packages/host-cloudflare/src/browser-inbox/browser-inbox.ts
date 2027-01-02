@@ -201,10 +201,15 @@ async function render(
   const { turns } = directory;
   const previous = turns.get(session.id)?.progress;
   const turn = { progress: previous };
-  turns.delete(session.id);
-  const oldest = turns.keys().next();
-  if (turns.size >= 64 && !oldest.done) turns.delete(oldest.value);
-  turns.set(session.id, turn);
+  // A tab opening a snapshot may reuse scheduling hints. It must not
+  // invalidate another tab's in-flight form response or replace its progress.
+  const opening = params.get("live") === "open";
+  if (!opening) {
+    turns.delete(session.id);
+    const oldest = turns.keys().next();
+    if (turns.size >= 64 && !oldest.done) turns.delete(oldest.value);
+    turns.set(session.id, turn);
+  }
   const { names: candidates, settled, owner } = await directory.candidates(session.person);
   const eligible = new Set(candidates.filter((name) => !scope.workspace || name === scope.workspace));
   const take = (names: readonly string[]) => names.filter((name) => eligible.delete(name));
@@ -234,8 +239,8 @@ async function render(
     },
   );
   const page = inbox.page();
-  if (params.get("live") === "open") {
-    const response = await startPage(session, scope, page);
+  if (opening) {
+    const response = await startPage(session, page.retry, page);
     const current = await directory.session();
     return current?.id === session.id && current.person === session.person ? response : refuse(401);
   }
