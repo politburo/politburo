@@ -293,3 +293,8 @@
 #position-detail .tree-history details summary {
   padding-block: 0;
 }
+/* When retry wraps, its gap starts at the foot of the whole facts line. */
+.thread .thread-item footer:has(> form) details:not([open]) {
+  display: grid;
+  align-self: stretch;
+}
