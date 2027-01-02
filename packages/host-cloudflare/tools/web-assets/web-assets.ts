@@ -96,11 +96,12 @@ function packageFile(name: string, file: string): PackageFile {
 
 function stylesheet(): string {
   const shared = readFileSync(require.resolve("@politburo/web/stylesheet.css"), "utf8");
+  const frame = readFileSync(join(PACKAGE, "../web/src/design-system/frame.css"), "utf8");
   const inbox = readFileSync(join(PACKAGE, "../web/src/design-system/inbox.css"), "utf8");
   const reply = readFileSync(join(PACKAGE, "../web/src/design-system/reply.css"), "utf8");
   const passkeys = readFileSync(join(PACKAGE, "../web/src/design-system/passkeys.css"), "utf8");
   const tree = readFileSync(join(PACKAGE, "../web/src/design-system/workspace-tree.css"), "utf8");
-  return `${shared}\n${inbox}\n${reply}\n${passkeys}\n${tree}`;
+  return `${shared}\n${inbox}\n${reply}\n${passkeys}\n${tree}\n${frame}`;
 }
 
 function turboLicence(turbo: PackageFile): string {

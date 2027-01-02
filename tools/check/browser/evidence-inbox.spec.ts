@@ -106,7 +106,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             await expect(returned.locator("button, a")).toHaveCount(0);
           }
           if (state === "returned") {
-            await expect(page.locator(".mail-detail header")).toContainText("You → app/dispatch");
+            await expect(page.locator(".mail-detail article header")).toContainText("You → app/dispatch");
             await expect(page.locator(".mail-detail .mail-avatar")).toHaveText("Y");
           }
           if (state === "many") await expect(page.locator("time").first()).toContainText("UTC");

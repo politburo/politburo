@@ -31,7 +31,7 @@ export function watchPage(root, times) {
   const retry = bar.querySelector("[data-live-retry]");
   const newer = bar.querySelector("[data-newer]");
   const coverage = list.querySelector(".coverage");
-  const picker = list.querySelector('[name="workspace"]');
+  const picker = root.querySelector('[name="workspace"]');
   let detail = root.querySelector(".mail-detail");
   let older = list.querySelector(":scope > a.mail-action");
   let waiting = false;

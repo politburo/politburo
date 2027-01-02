@@ -19,6 +19,7 @@ for (const javaScriptEnabled of [true, false]) {
           await expect(pane).toBeVisible();
           if (inbox) await expect(page.locator(".mail-list")).toBeVisible({ visible: width > 1000 });
           if (width > 760) {
+            await expect(page.getByRole("link", { name: "Menu", exact: true })).toHaveCount(0);
             await expect(sidebar).toHaveCSS("width", "286px");
           } else {
             await expect(sidebar).toBeHidden();

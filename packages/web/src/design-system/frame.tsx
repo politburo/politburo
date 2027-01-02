@@ -6,6 +6,7 @@ type FrameProps = {
   readonly person: string;
   readonly inbox: string;
   readonly active?: boolean;
+  readonly home?: boolean;
   readonly detail?: boolean;
   readonly unread?: number | undefined;
   readonly partial?: boolean;
@@ -21,7 +22,7 @@ export function Sidebar(m: FrameProps): JSX.Element {
       <div class="frame-brand">
         <TeamMark />
         Politburo
-        <a href={m.detail ? "#detail-menu" : "#menu"} aria-label="Close menu">
+        <a href={m.home ? m.inbox : m.detail ? "#detail-menu" : "#menu"} aria-label="Close menu">
           ×
         </a>
       </div>

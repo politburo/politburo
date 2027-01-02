@@ -102,7 +102,7 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
           )}
         </Sidebar>
         <div class="mail-columns">
-          <section class="mail-list" aria-labelledby="inbox">
+          <section class="mail-queue" aria-labelledby="inbox">
             <header class="mail-header">
               <Menu />
               <h1 id="inbox" tabindex={-1}>
@@ -143,35 +143,37 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                 </form>
               </details>
             </header>
-            <div class={m.warning ? "coverage warning" : "coverage"}>
-              <span role="status">{m.coverage}</span>
-              <a data-retry="" href={m.retry}>
-                Retry
-              </a>
-              {m.unconfirmed.length > 0 && (
-                <span>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</span>
+            <div class="mail-list">
+              <div class={m.warning ? "coverage warning" : "coverage"}>
+                <span role="status">{m.coverage}</span>
+                <a data-retry="" href={m.retry}>
+                  Retry
+                </a>
+                {m.unconfirmed.length > 0 && (
+                  <span>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</span>
+                )}
+              </div>
+              {m.empty && (
+                <p role="status" class="mail-empty">
+                  {m.empty}
+                </p>
+              )}
+              {m.rows.map((item) => (
+                <article
+                  key={item.mail.id}
+                  class="mail-row"
+                  data-new={item.mail.status === "New" ? "yes" : "no"}
+                  aria-current={typeof selected === "object" && selected.id === item.mail.id ? "true" : undefined}
+                >
+                  <Open item={item} />
+                </article>
+              ))}
+              {m.older && (
+                <a class="mail-action" href={m.older}>
+                  Older
+                </a>
               )}
             </div>
-            {m.empty && (
-              <p role="status" class="mail-empty">
-                {m.empty}
-              </p>
-            )}
-            {m.rows.map((item) => (
-              <article
-                key={item.mail.id}
-                class="mail-row"
-                data-new={item.mail.status === "New" ? "yes" : "no"}
-                aria-current={typeof selected === "object" && selected.id === item.mail.id ? "true" : undefined}
-              >
-                <Open item={item} />
-              </article>
-            ))}
-            {m.older && (
-              <a class="mail-action" href={m.older}>
-                Older
-              </a>
-            )}
           </section>
           {selected !== undefined ? (
             <section

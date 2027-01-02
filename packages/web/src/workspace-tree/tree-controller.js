@@ -7,7 +7,7 @@ class TreeController extends Controller {
     this.list = this.element.querySelector("nav");
     this.selected = this.list.querySelector("[aria-current]");
     this.branches = [...this.list.querySelectorAll("details")];
-    this.phone = matchMedia("(max-width: 700px)");
+    this.phone = matchMedia("(max-width: 760px)");
     this.key = "politburo:tree";
     this.earlierSends();
     // The reply controller marks corrections and pending checks during connect.
@@ -113,7 +113,7 @@ class TreeController extends Controller {
         branch.open = true;
     }
     if (this.element.querySelector(".composer[data-focus]") || hasFocusChoice()) return;
-    if (this.selected && this.phone.matches) {
+    if (this.selected && this.phone.matches && location.hash !== "#sidebar") {
       document.getElementById("position-detail").focus({ preventScroll: true });
       return;
     }
