@@ -1,6 +1,21 @@
 import type { Secret } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import { Menu } from "./frame.tsx";
+export function BackArrow(): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      width="22"
+      height="22"
+      viewBox="0 0 22 22"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+    >
+      <path d="M14 4l-7 7 7 7" />
+    </svg>
+  );
+}
+
 import { type MailProps, Message } from "./mail.tsx";
 import { Reply, type ReplyView } from "./reply.tsx";
 
@@ -47,6 +62,7 @@ function Action({
       <input type="hidden" name="command" value={choice.command} />
       <input type="hidden" name="csrf" value={choice.csrf.reveal()} />
       <button type="submit" aria-label={receipt ? label : context ? `${label} · ${context}` : label}>
+        {label === "Mark done" && <span aria-hidden="true">✓ </span>}
         {receipt ? `${receipt} new · Mark received` : label}
       </button>
     </form>
@@ -116,13 +132,14 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
   return (
     <div class="thread">
       <header class="thread-bar">
-        <Menu detail />
         <a class="mail-back" href={back} aria-label="Back to inbox">
-          Back
+          <BackArrow />
         </a>
         <ThreadFace name={m.title} colour={role && (role.index % 8) + 1} />
         <div>
-          <h1 id="thread-title">{m.title}</h1>
+          <h1 id="thread-title" class="mail-address" data-role-colour={role && (role.index % 8) + 1}>
+            {m.title}
+          </h1>
           <div class="thread-scope">
             {m.wider ? (
               <a href={m.wider.href} aria-label={m.wider.label}>

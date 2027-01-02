@@ -40,8 +40,11 @@ for (const enabled of [true, false]) {
       await fits();
       await pane.getByText("Include subteams").click();
       await expect(messages).toHaveText(["First copy", "Unrelated copy", "Replacement copy", "Answer to lead"]);
-      await page.getByRole("link", { name: "Menu", exact: true }).click();
+      await expect(page.getByRole("link", { name: "Menu", exact: true })).toBeHidden();
+      await expect(page.getByRole("link", { name: "Back to teams" })).toBeVisible();
+      await page.setViewportSize({ width: 1366, height: 768 });
       await page.getByRole("link", { name: "Refresh" }).click();
+      await page.setViewportSize({ width: 320, height: 640 });
       await expect(pane.getByText("Exclude subteams")).toBeVisible();
       await fits();
       await page.setViewportSize({ width: 1366, height: 768 });
@@ -148,8 +151,11 @@ for (const enabled of [true, false]) {
       }
       await team.click();
       await remove();
-      await page.getByRole("link", { name: "Menu", exact: true }).click();
+      await expect(page.getByRole("link", { name: "Menu", exact: true })).toBeHidden();
+      await expect(page.getByRole("link", { name: "Back to teams" })).toBeVisible();
+      await page.setViewportSize({ width: 1366, height: 768 });
       await page.getByRole("link", { name: "Refresh" }).click();
+      await page.setViewportSize({ width: 320, height: 640 });
       await expect(page.getByRole("status")).toHaveText("Conversation no longer available");
       await expect(pane).toHaveCount(0);
     });

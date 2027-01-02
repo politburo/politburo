@@ -1,6 +1,6 @@
 import { standingInvitePattern } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import { Exchange, ThreadFace } from "./conversation.tsx";
+import { BackArrow, Exchange, ThreadFace } from "./conversation.tsx";
 import { Menu, Sidebar } from "./frame.tsx";
 import type { MailProps } from "./mail.tsx";
 
@@ -280,13 +280,6 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
           {row.retired || form?.readOnly ? "Message to" : "Write to"} {row.path}
         </h3>
       )}
-      {form && (
-        <p class="reply-destination">
-          {numbered
-            ? "Position · A later holder can receive this message."
-            : `Only ${form.label}. A replacement won’t receive this message.`}
-        </p>
-      )}
       {!row.retired && closed && form && !form.readOnly && (
         <p role="status">Workspace closed. Your message will wait for reopening.</p>
       )}
@@ -303,10 +296,23 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
           {form.state === "sent" ? "Write another message" : "Choose a recipient again"}
         </a>
       )}
-      {!row.retired && alternate && !form?.readOnly && (
-        <a class="tree-thread" href={alternate}>
-          {numbered ? "Back to current session" : "Write to the position instead"}
-        </a>
+      {(form || alternate) && (
+        <p class="reply-destination">
+          {form &&
+            (numbered
+              ? "Position · A later holder can receive this message."
+              : form.readOnly || row.retired
+                ? `Only ${form.label}. A replacement won’t receive this message.`
+                : `Only ${form.label} receives this.`)}
+          {!row.retired && alternate && !form?.readOnly && (
+            <>
+              {" "}
+              <a class="tree-thread" href={alternate}>
+                {numbered ? "Back to current session" : "Write to the position instead"}
+              </a>
+            </>
+          )}
+        </p>
       )}
     </section>
   );
@@ -316,17 +322,20 @@ export function positionStatus(row: Row): string {
   return row.heardAgo ? `${row.listening} · last heard ${row.heardAgo}` : row.listening;
 }
 
-function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): JSX.Element {
+function History({ thread: t, row, back }: { thread: Thread; back: string; row: Row | undefined }): JSX.Element {
   return (
     <div class="tree-history mail-detail">
       <header class="thread-bar">
+        <a class="tree-back" href={back} aria-label="Back to teams">
+          <BackArrow />
+        </a>
         <ThreadFace
           name={row?.name ?? t.title}
           colour={row?.held ? row.colour : undefined}
           listening={row?.held ? row.listening === "Listening" : undefined}
         />
         <div>
-          <h2>
+          <h2 class="mail-address" data-role-colour={row?.held ? row.colour : undefined}>
             {row ? (
               <>
                 <span>{row.parent} / </span>
@@ -443,24 +452,19 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       <section id="position-detail" aria-label={m.thread ? "With me" : "Position details"} tabindex={-1}>
         {m.selected || m.thread ? (
           <>
-            <div class="tree-actions">
-              <Menu />
-              <a class="tree-back" href={m.back} aria-label="Back to teams">
-                <svg
-                  role="img"
-                  aria-label="Back to teams"
-                  width="22"
-                  height="22"
-                  viewBox="0 0 22 22"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                >
-                  <path d="M14 4l-7 7 7 7" />
-                </svg>
-              </a>
-            </div>
-            {m.thread ? <History thread={m.thread} row={m.selected} /> : m.selected && <Detail row={m.selected} />}
+            {m.thread ? (
+              <History thread={m.thread} row={m.selected} back={m.back} />
+            ) : (
+              <>
+                <div class="tree-actions">
+                  <Menu />
+                  <a class="tree-back" href={m.back} aria-label="Back to teams">
+                    <BackArrow />
+                  </a>
+                </div>
+                {m.selected && <Detail row={m.selected} />}
+              </>
+            )}
           </>
         ) : (
           <div class="tree-intro">

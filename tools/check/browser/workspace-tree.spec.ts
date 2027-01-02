@@ -175,8 +175,13 @@ for (const enabled of [true, false])
         await team.locator("summary .tree-chevron").click();
         await expect(current).toBeHidden();
         await page.setViewportSize({ width: 320, height: 760 });
-        await page.getByRole("link", { name: "Menu", exact: true }).click();
+        await expect(page.getByRole("link", { name: "Menu", exact: true })).toBeHidden();
+        await expect(page.getByRole("link", { name: "Back to teams" })).toBeVisible();
+        await page.setViewportSize({ width: 1366, height: 768 });
         await page.getByRole("link", { name: "Refresh" }).click();
+        await expect(current).toBeFocused();
+        await page.setViewportSize({ width: 320, height: 760 });
+        await page.reload();
         await fits();
         await expect(page.locator("#position-detail")).toBeFocused();
         await page.setViewportSize({ width: 1366, height: 768 });
@@ -192,7 +197,9 @@ for (const enabled of [true, false])
         };
         const next = await call<{ hash: string }>("plan_topology", changed);
         await call("apply_topology", { ...changed, commandId: "replace", baseVersion: 2, planHash: next.hash });
-        await page.getByRole("link", { name: "Menu", exact: true }).click();
+        await expect(page.getByRole("link", { name: "Menu", exact: true })).toBeHidden();
+        await expect(page.getByRole("link", { name: "Back to teams" })).toBeVisible();
+        await page.setViewportSize({ width: 1366, height: 768 });
         await page.getByRole("link", { name: "Refresh" }).click();
         await fits();
         await expect(page.getByText("Position no longer available")).toBeVisible();

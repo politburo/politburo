@@ -110,14 +110,22 @@ for (const click of [true, false])
     const toggle = detail.getByText("Add a reference", { exact: true });
     await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
     await toggle.click();
+    const reference = detail.locator('input[name="reference"]');
+    await reference.fill("urn:example");
+    await detail.locator("textarea").fill("keep");
     await send("second");
     const more = page.getByText("New messages", { exact: true });
     await expect(more).toBeVisible();
     if (click) {
-      await more.click();
-      await expect(more).toBeVisible();
+      await more.press("Enter");
+      await expect(more).toBeHidden();
+      await expect(detail.getByText("second", { exact: true })).toBeVisible();
+      await expect(reference).toBeVisible();
+      await expect(reference).toHaveValue("urn:example");
+      await expect(detail.locator("textarea")).toHaveValue("keep");
+      await expect(detail.locator(".thread-item article").last()).toBeFocused();
     }
-    await toggle.click();
+    await detail.locator(".reply-reference summary").click();
     await detail.locator("textarea").fill("keep");
     await send("third");
     await expect(detail.getByText("third", { exact: true })).toBeVisible();
@@ -499,4 +507,42 @@ test("a full workspace signals capacity to an opted-in browser without a page sl
     const diagnostics = await Promise.all(answers.map((answer) => capacityDiagnostic(answer, name)));
     throw new Error(`Capacity check failed. Live responses ${JSON.stringify(diagnostics)}`, { cause: error });
   }
+});
+
+test("a return to the same revision keeps the arrival pill and keyboard focus", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const name = `live-${crypto.randomUUID()}`;
+  const send = await workspace(name);
+  for (let i = 0; i < 10; i++) await send("narrow-screen-message-with-several-words-" + i);
+  await signIn(page);
+  await page.goto(`${origin}/workspaces?workspace=${name}`);
+  await page.locator(".mail-row button").first().click();
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty("--text-size", "32px");
+    document.documentElement.style.setProperty("--text-small", "26px");
+  });
+  await expect(page.locator("body")).toHaveCSS("font-size", "32px");
+  const pane = page.locator(".mail-detail");
+  const draft = pane.locator("textarea");
+  await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
+  await draft.fill("not sent");
+  await pane.evaluate((el) => {
+    el.scrollTop = 150;
+  });
+  await send("newest");
+  const newer = pane.locator("[data-newer]");
+  await expect(newer).toBeVisible();
+  await newer.focus();
+  const remaining = () => pane.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  expect(await remaining()).toBeGreaterThan(200);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await expect(pane).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
+  await expect(newer).toBeFocused();
+  expect(await remaining()).toBeGreaterThan(200);
+  await newer.press("Enter");
+  await expect(newer).toBeHidden();
+  await expect(pane.getByText("newest", { exact: true })).toBeInViewport();
+  await expect(draft).toHaveValue("not sent");
 });

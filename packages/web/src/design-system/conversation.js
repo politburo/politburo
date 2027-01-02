@@ -29,18 +29,22 @@ export function showMailTimes(root) {
 }
 // A local midnight can split or join a run that was grouped in UTC.
 function showExchangeTimes(root) {
-  const date = new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  const now = new Date();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const date = new Intl.DateTimeFormat("en-GB", { weekday: "short", month: "short", day: "numeric" });
   for (const thread of root.querySelectorAll(".thread")) {
     let previous;
     for (const label of thread.querySelectorAll(".thread-day")) {
       const stamp = new Date(label.dataset.instant);
-      const day = date.format(stamp);
-      label.textContent = day;
+      const day = stamp.toDateString();
+      label.textContent =
+        day === now.toDateString()
+          ? "Today"
+          : day === yesterday.toDateString()
+            ? "Yesterday"
+            : date.format(stamp).replace(",", "") +
+              (stamp.getFullYear() === now.getFullYear() ? "" : " " + stamp.getFullYear());
       label.hidden = previous === day;
       previous = day;
     }
@@ -65,8 +69,12 @@ function keepHeader(pane) {
     const fits = height > 0 && height <= pane.clientHeight * 0.3 && height + bottom <= pane.clientHeight * 0.75;
     pane.toggleAttribute("data-held-header", fits);
     if (pane.id !== "position-detail") {
+      const tall = bottom > pane.clientHeight * 0.45;
+      pane.toggleAttribute("data-tall-editor", tall);
+      const held = tall ? 0 : bottom;
+      pane.style.setProperty("--editor-height", `${held}px`);
       pane.style.scrollPaddingTop = fits ? `${height + 4}px` : "4px";
-      pane.style.scrollPaddingBottom = `${bottom + 4}px`;
+      pane.style.scrollPaddingBottom = `${held + 4}px`;
     }
   }
   measure();

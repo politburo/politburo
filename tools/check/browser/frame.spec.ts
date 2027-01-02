@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 for (const javaScriptEnabled of [true, false]) {
   test.describe(`Frame with script ${javaScriptEnabled}`, () => {
@@ -39,6 +39,19 @@ for (const javaScriptEnabled of [true, false]) {
   });
 }
 
+async function returnToList(page: Page) {
+  await expect(page.getByRole("link", { name: "Menu", exact: true })).toHaveCount(0);
+  const back = page.getByRole("link", { name: "Back to inbox" });
+  await expect(back).toBeVisible();
+  await page.route(
+    "**/workspaces**",
+    (route) => route.fulfill({ status: 303, headers: { location: "/gallery/inbox/filled" } }),
+    { times: 1 },
+  );
+  await back.press("Enter");
+  await expect(page.locator(".mail-list")).toBeVisible();
+}
+
 test("the menu has its own address and leaves mail, drafts and scroll alone", async ({ page }) => {
   await page.goto("/gallery/inbox/many");
   const list = page.locator(".mail-list");
@@ -53,22 +66,26 @@ test("the menu has its own address and leaves mail, drafts and scroll alone", as
   await page.goto("/gallery/reply/write");
   const text = page.locator(".composer textarea");
   await text.fill("Save this reply");
+  await returnToList(page);
   await page.getByRole("link", { name: "Menu", exact: true }).click();
   await page.getByRole("link", { name: "Close menu" }).click();
+  await page.goto("/gallery/reply/write");
   for (const width of [1366, 900, 390]) {
     await page.setViewportSize({ width, height: 768 });
     await expect(text).toHaveValue("Save this reply");
   }
 });
 
-test("browser Back focuses the visible menu opener", async ({ page }) => {
+test("browser Back preserves the explicit row target or focuses the visible menu opener", async ({ page }) => {
   for (const path of ["inbox/filled", "inbox/selected", "reply/write", "teams?position=proofreader"]) {
     await page.goto(`/gallery/${path}`);
+    if (path === "reply/write") await returnToList(page);
     const opener = page.getByRole("link", { name: "Menu", exact: true });
     await opener.press("Enter");
     await expect(page.locator("#sidebar")).toBeVisible();
     await page.goBack();
-    await expect(opener).toBeFocused();
+    if (path === "reply/write") await expect(page.locator(".mail-action:target")).toBeFocused();
+    else await expect(opener).toBeFocused();
   }
 });
 
