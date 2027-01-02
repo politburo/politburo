@@ -70,7 +70,9 @@ test("read both conversations and open a message's details", async ({ browser, b
           const split = await page.locator(path === "/inbox" ? ".mail-queue" : "#sidebar").isVisible();
           if (split) await expect(back).toBeHidden();
           else await expect(back.locator("svg")).toBeVisible();
-          await expect(pane.locator(".thread-day:visible").first()).toHaveText("Yesterday");
+          await expect(pane.locator(".thread-day:visible").first()).toHaveText(
+            path === "/inbox" ? "Yesterday" : "Today",
+          );
           if (path === "/position") {
             await expect(pane.locator(".reply-destination")).toContainText("Only session 1 receives this.");
             await expect(pane.locator(".reply-destination a")).toHaveText("Write to the position instead");
