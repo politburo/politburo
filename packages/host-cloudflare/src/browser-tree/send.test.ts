@@ -1,9 +1,9 @@
 import { env, exports } from "cloudflare:workers";
 import { readTreeQuery } from "@politburo/web";
 import { expect, it } from "vitest";
+import { compose, recovery, submitSend } from "../browser-inbox/tree-send.ts";
 import { origin, signIn } from "../browser-sign-in/passkey-test-support.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
-import { compose, recovery, submitSend } from "./send.ts";
 
 function visit(path: string, init?: RequestInit) {
   return exports.default.fetch(new Request(origin + path, { ...init, redirect: "manual" }));

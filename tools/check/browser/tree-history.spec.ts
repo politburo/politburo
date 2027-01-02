@@ -3,6 +3,10 @@ import { enter, fixture, origin } from "./tree-fixture.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 for (const enabled of [true, false]) {
   test.describe(enabled ? "with script" : "without script", () => {
     test.use({ javaScriptEnabled: enabled });

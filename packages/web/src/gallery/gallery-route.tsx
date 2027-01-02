@@ -12,7 +12,7 @@ import { readTreeQuery } from "../workspace-tree/query.ts";
 import { treePage } from "../workspace-tree/workspace-tree-route.tsx";
 import { inboxSamples, sampleInbox } from "./inbox-samples.ts";
 import { replySamples, sampleReply } from "./reply-samples.ts";
-import { sampleHistory, sampleTree } from "./tree-samples.ts";
+import { sampleHistory, sampleSendTree, sampleTree } from "./tree-samples.ts";
 import { sampleSend } from "./tree-send-samples.ts";
 
 // The recorder only needs fixed page states. No session, cookie or redeemable link.
@@ -34,11 +34,11 @@ export function galleryApp(host: WebHost): Hono {
     if (example === "numbered") params.set("address", "position");
     const query = readTreeQuery(params);
     if (!query) return context.notFound();
-    const conversation = sampleHistory(query);
+    const conversation = sampleHistory(query, example);
     return treePage(
       {
         tree: {
-          ...sampleTree,
+          ...sampleSendTree(example),
           ...(context.req.query("closed") ? { closedAt: sampleTree.at } : {}),
           ...(conversation ? { conversation } : {}),
         },

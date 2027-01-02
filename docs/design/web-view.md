@@ -166,6 +166,10 @@ The [Worker test](../../packages/host-cloudflare/src/rows-written/rows-written.t
 
 ## Writing where you are
 
+[Write from the tree](../decisions/637-tree-send.md) only below the latest **With me** conversation for one position. A team, an older page and a retired position have no composer. The first tree read checks whether to offer a separate link to the numbered position. A bound session needs a second tree read to check its observed generation. The [directory test](../../packages/host-cloudflare/src/browser-tree/browser-tree.test.ts) verifies the same single session lookup for the tree, position details and the latest conversation.
+
+A signed-in person can [check a lost answer](#when-the-answer-is-lost) even after a replacement. Show the original session number, text and result check apart from the successor’s empty editor. Check the exact original id and fields. Offer an identical retry only while that address is still available. A confirmed send redirects to fresh history with an opaque report id. The report shares the inbox limit and lifetime, and holds neither text nor reference.
+
 Write below the conversation. **Inform** is the default even for one recipient. **Ask for work** sends a directive and needs the corresponding grant. Keep the composer outside inspected history. A separate “Write as yourself” action opens the recipient in With me. A reply to a session shows the generation it will reach. Never substitute its successor. A deliberate send to a numbered position can instead wait for whoever holds it.
 
 For a team or group, show the current sessions with checkboxes. Include silent sessions, exclude vacant and draining positions and label child teams separately. Start with the exact team or group. At `@`, match names before team prefixes, qualify duplicates by path and show the resulting selection beside the text. Down or Tab enters suggestions, Enter chooses and Escape dismisses. Block Send while a name is unresolved.

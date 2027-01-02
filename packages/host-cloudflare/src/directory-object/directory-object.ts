@@ -420,7 +420,7 @@ export class DirectoryObject extends DurableObject {
 
   async browserTree(request: Request): Promise<Response> {
     const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
-    const { renderTree } = await import("../browser-tree/render-tree.ts");
+    const { renderTree } = await import("../browser-inbox/render-tree.ts");
     return renderTree(request, {
       session: () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request)),
       reports: this.#reports,
