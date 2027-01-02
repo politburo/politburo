@@ -217,10 +217,19 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
   ];
 }
 
-// The mark stands for a lapse until the position asks, though its mail was read since (the owners' ruling on #14),
-// so with nothing unread it says the lapse, not mail that waits.
+// A lapse can stand even after new mail arrives. Only the server knows
+// which reason applies. Older servers give just the unattended mark.
 function unattendedMark(mail: MailWatchAnswer): string {
-  return mail.oldestUnreadAt === undefined ? "no listener asked since its mail lapsed" : "mail waiting, no listener";
+  switch (mail.reason) {
+    case "lapse":
+      return "no listener asked since its mail lapsed";
+    case "unread_without_listener":
+      return "mail waiting, no listener";
+    case undefined:
+      return "mail needs attention";
+    default:
+      return unreachable(mail.reason);
+  }
 }
 
 /**

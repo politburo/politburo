@@ -702,7 +702,12 @@ describe("an owner sees whether each position's mail is read", () => {
     const watch = { listening: false, unattended: false };
     const old = { ...watch, unread: 0, unattended: true };
     expect(listedPositionsAnswer.parse(answer(old)).positions[0]?.mail).toEqual(old);
-    expect(listedPositionsAnswer.safeParse(answer({ ...old, reason: "unknown" })).success).toBe(false);
+    const future = listedPositionsAnswer.parse(answer({ ...old, reason: "unknown" })).positions[0]?.mail;
+    expect(future).toEqual(old);
+    expect(future).not.toHaveProperty("reason");
+    for (const reason of [null, 1, false, [], {}]) {
+      expect(listedPositionsAnswer.safeParse(answer({ ...old, reason })).success).toBe(false);
+    }
     expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 0 })).success).toBe(true);
     expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 2, oldestUnreadAt: 5 })).success).toBe(true);
     expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 3 })).success).toBe(false);

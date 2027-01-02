@@ -1378,12 +1378,14 @@ describe("positions --as-person", () => {
                     lastAskedAt: now - 40 * MINUTE,
                     listening: false,
                     unattended: true,
+                    reason: "unread_without_listener",
                   }),
                   position("never", {
                     unread: 1,
                     oldestUnreadAt: now - 17 * MINUTE,
                     listening: false,
                     unattended: true,
+                    reason: "unread_without_listener",
                   }),
                 ],
                 next: 3,
@@ -1408,6 +1410,60 @@ describe("positions --as-person", () => {
     );
   });
 
+  it.each([
+    ["lapse", 1, "no listener asked since its mail lapsed"],
+    ["lapse", 0, "no listener asked since its mail lapsed"],
+    ["unread_without_listener", 1, "mail waiting, no listener"],
+    ["future_reason", 1, "mail needs attention"],
+    ["future_reason", 0, "mail needs attention"],
+    [undefined, 1, "mail needs attention"],
+    [undefined, 0, "mail needs attention"],
+  ] as const)(
+    "shows the server's mail reason %s with %i unread and never infers one from timestamps",
+    async (reason, unread, warning) => {
+      const mail = { unread, ...(unread ? { oldestUnreadAt: now - MINUTE } : {}), listening: false, unattended: true };
+      const row = { id: "role", key: "a/role", team: "a", role: "b", generation: 1, present: true };
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_positions")
+          ? {
+              kind: "answer",
+              status: 200,
+              body: JSON.stringify({
+                result: { positions: [{ ...row, mail: { ...mail, reason } }], next: 1, more: false },
+              }),
+            }
+          : undefined,
+      );
+      const whole = await asAda(["positions", "--as-person"]);
+      const waiting = await asAda(["positions", "--as-person", "--waiting"]);
+      const json = await asAda(["positions", "--as-person", "--json"]);
+      expect([whole.exit, waiting.exit, json.exit]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok]);
+      expect(whole.stdout).toContain(`${warning}: its session is present, tell it to listen`);
+      expect(waiting.stdout).toBe(whole.stdout);
+      for (const result of [whole, waiting, json]) expect(result.stdout + result.stderr).not.toContain("future_reason");
+      expect(JSON.parse(json.stdout).positions[0].mail).toEqual(
+        reason === undefined || reason === "future_reason" ? mail : { ...mail, reason },
+      );
+    },
+  );
+
+  it("still refuses a non-string mail reason", async () => {
+    const mail = { unread: 0, listening: false, unattended: true, reason: 42 };
+    const row = { id: "role", key: "a/role", team: "a", role: "b", present: false, mail };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { positions: [row], next: 1, more: false } }),
+          }
+        : undefined,
+    );
+    const result = await asAda(["positions", "--as-person"]);
+    expect(result.exit).toBe(EXIT.fault);
+    expect(result.stdout).toBe("");
+  });
+
   it("lists with --waiting exactly the lines the whole list marks, each saying what a person can do (#309)", async () => {
     const position = <Mail extends { readonly unattended: boolean }>(
       id: string,
@@ -1422,7 +1478,13 @@ describe("positions --as-person", () => {
       present: given.present,
       mail,
     });
-    const waiting = { unread: 1, oldestUnreadAt: now - 30 * MINUTE, listening: false, unattended: true };
+    const waiting = {
+      unread: 1,
+      oldestUnreadAt: now - 30 * MINUTE,
+      listening: false,
+      unattended: true,
+      reason: "unread_without_listener",
+    };
     const listed = [
       position("quiet", { generation: 1, present: true }, { unread: 0, listening: false, unattended: false }),
       position(
@@ -1445,7 +1507,11 @@ describe("positions --as-person", () => {
       { ...position("older", { present: false }, waiting), retiredIn: 3 },
       { ...position("drain", { generation: 1, present: false }, waiting), drainingSince: now - 40 * MINUTE },
       // A lapse that stands with its mail read since: marked until an ask, and named as a lapse, not as mail waiting.
-      position("lapsed", { generation: 1, present: true }, { unread: 0, listening: false, unattended: true }),
+      position(
+        "lapsed",
+        { generation: 1, present: true },
+        { unread: 0, listening: false, unattended: true, reason: "lapse" },
+      ),
       // Mail too new to mark, with no listener: the server's mark, not one worked out here, decides.
       position(
         "fresh",

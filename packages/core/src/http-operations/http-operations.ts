@@ -2634,13 +2634,19 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
         lastAskedAt: z.int().exactOptional(),
         listening: z.boolean(),
         unattended: z.boolean(),
-        reason: z.enum(["lapse", "unread_without_listener"]).exactOptional(),
+        reason: z.string().exactOptional(),
       })
         // A count with no oldest time, or a time with no count, says two things
         // at once, and a client would print one of them.
         .refine((mail) => (mail.unread === 0) === (mail.oldestUnreadAt === undefined), {
           message: "unread and oldestUnreadAt disagree",
         })
+        // A later server can explain an existing warning in a new way.
+        // Keep the warning without passing an unknown reason on to the CLI.
+        .transform(
+          ({ reason, ...mail }): MailWatchAnswer =>
+            reason === "lapse" || reason === "unread_without_listener" ? { ...mail, reason } : mail,
+        )
         .exactOptional(),
     }),
   ),
