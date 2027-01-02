@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +21,7 @@ import { LISTEN_OPTIONS } from "../mail/listen.ts";
 import { READ_OPTIONS } from "../mail/read.ts";
 import { SEND_OPTIONS } from "../mail/send.ts";
 import { SENT_OPTIONS } from "../mail/sent.ts";
+import { SESSION_OPTIONS } from "../mail/session.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS } from "../person/end-drain.ts";
 import { EXPORT_OPTIONS } from "../person/export.ts";
@@ -35,7 +36,7 @@ import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { writeJoined } from "../state/kept-join.ts";
 import { parseState, writeState } from "../state/state.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
-import { type Command, commandNames, describesPosition, personCommandNames, run, sessionCommandNames } from "./run.ts";
+import { type Command, commandNames, personCommandNames, run, sessionCommandNames } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -117,6 +118,8 @@ const COMMANDS = [
   "help",
 ] as const;
 
+const reference = readFileSync(new URL("../../../../docs/cli.md", import.meta.url), "utf8");
+
 describe("help", () => {
   it.each(COMMANDS)(
     "prints the part about %s for --help and -h, wherever they come, and ends with 0",
@@ -133,9 +136,12 @@ describe("help", () => {
 
         expect(ran).toEqual(await cli([command, "--help"]));
         expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-        expect(ran.stdout.startsWith(`Usage: politburo ${command} [options]\n\n`)).toBe(true);
-        expect(ran.stdout).toMatch(new RegExp(`^  (?:[a-z-]+, )*${command}\\b`, "m"));
-        expect(ran.stdout.endsWith("Run politburo help environment for settings, state and exit codes.\n")).toBe(true);
+        expect(ran.stdout.startsWith(`Usage: politburo ${command}`)).toBe(true);
+        expect(ran.stdout.trimEnd().split("\n").length).toBeLessThanOrEqual(30);
+        const link = ran.stdout.trimEnd().split("\n").at(-1);
+        const anchor = command === "bind-role" || command === "unbind-role" ? "roles" : command;
+        expect(link).toBe(`https://github.com/politburo/politburo/blob/main/docs/cli.md#${anchor}`);
+        expect(reference).toContain(`\n### ${anchor}\n`);
       }
     },
   );
@@ -174,7 +180,7 @@ describe("help", () => {
     web: WEB_OPTIONS,
     workspace: WORKSPACE_OPTIONS,
     version: {},
-    help: {},
+    help: SESSION_OPTIONS,
   };
 
   it("covers every command the dispatch runs", () => {
@@ -222,61 +228,20 @@ describe("help", () => {
     ]);
   });
 
-  it("gives send the shared --position text, and join, whose section gives the option a line of its own, none", async () => {
-    const send = (await cli(["send", "--help"])).stdout;
-    const join = (await cli(["join", "--help"])).stdout;
-
-    expect(send).toContain("Options for a command a session runs:");
-    expect(join).not.toContain("Options for a command a session runs:");
-  });
-
-  it("puts the hand-over after the apply that starts the drain", async () => {
-    const help = (await cli(["apply", "--help"])).stdout.replace(/\s+/g, " ");
-
-    expect(help).toContain(
-      "After the apply, the old session can hand over during the drain before the new session joins.",
-    );
-  });
-
-  // The invite's prompt says the command it gives, join, tells how to send no link (#335).
   it.each(["join", "enrol"])("tells in %s's help how to send no link", async (command) => {
-    const help = (await cli([command, "--help"])).stdout;
-
-    expect(help).toContain("POLITBURO_SESSION_LINK");
-    expect(help).toContain("Set it to a value that does not check, such as none, to send\nnone");
-  });
-
-  // Mail to one session may come back once that session acked it (#360), so
-  // no help says a return came back because no session of the position had it.
-  it("says in fetch-return's and listen's help what is true of every return", async () => {
-    const fetchReturn = (await cli(["fetch-return", "--help"])).stdout;
-    const listen = (await cli(["listen", "--help"])).stdout;
-
-    expect(fetchReturn).toContain(
-      "Print a message this session sent that came back: kind,\n            recipient, reference, when it was sent and returned and why,\n            then the body,",
-    );
-    expect(listen).toContain(
-      'A message this session sent that came back is a line that begins\n            "returned:"',
-    );
-    for (const help of [fetchReturn, listen]) expect(help).not.toContain("said it had");
-  });
-
-  it("says in read's and fetch-return's help, beside the body, that --json gives the text exactly (#425)", async () => {
-    for (const command of ["read", "fetch-return"]) {
-      const help = (await cli([command, "--help"])).stdout;
-      expect(help.replaceAll(/\s+/g, " ")).toMatch(/standard error[^.]*; --json gives the text exactly\./);
-    }
-  });
-
-  it("leaves the link's paragraph out of a command that does not report in", async () => {
+    expect((await cli([command, "--help"])).stdout).toContain("POLITBURO_SESSION_LINK=none");
     expect((await cli(["send", "--help"])).stdout).not.toContain("POLITBURO_SESSION_LINK");
   });
 
-  it("reads a section as describing --position only by an option line of its own, never by prose", () => {
-    expect(describesPosition("  join --again\n              --position <id>    With --again, the position.\n")).toBe(
-      true,
-    );
-    expect(describesPosition("  send --to <position>\n      Sends, unlike --position, to another.\n")).toBe(false);
+  it.each(["read", "fetch-return"])("explains escaping and exact text in %s", async (command) => {
+    const help = (await cli(["help", command])).stdout;
+    expect(help).toContain("standard error");
+    expect(help).toContain("--json gives the text exactly");
+  });
+
+  it("distinguishes returns from notices without assuming why mail came back", async () => {
+    expect((await cli(["help", "listen"])).stdout).toContain("returned:");
+    expect((await cli(["help", "fetch-return"])).stdout).toContain("came back");
   });
 
   it.each(COMMANDS)(
@@ -289,83 +254,42 @@ describe("help", () => {
         ...new Set(optionLines.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))),
       ];
 
+      expect(optionLines.map((line) => line.trim().slice(2).split(" ")[0]).sort()).toEqual(parses);
       expect(parses.filter((name) => !new RegExp(`--${name}(?![\\w-])`).test(help))).toEqual([]);
       expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
       if (!parses.includes("as-person")) expect(help).not.toContain("--as-person");
     },
   );
 
-  it("gives a command the options it shares with others, and a person's part where it has one", async () => {
-    const inbox = (await cli(["inbox", "--help"])).stdout;
-    const apply = (await cli(["apply", "--help"])).stdout;
-    const init = (await cli(["init", "--help"])).stdout;
-
-    expect(inbox).toContain("Options for the server, the workspace and the output:");
-    expect(inbox).toContain("  --position <id>");
-    expect(inbox).toContain("  inbox --as-person");
-    expect(apply).toContain("Options for the server, the workspace and the output:");
-    expect(apply).not.toContain("  --position <id>");
-    expect(init).not.toContain("Options for the server, the workspace and the output:");
-    expect(init).not.toContain("A person's commands");
-    // A session whose folder is below a repository's top runs none of the hooks written there.
-    expect(init).toContain("in any other folder, a subfolder included, needs --here.");
-    // What --replace does to the prompt hook, joined by hand or for a CLI that has none (#263).
-    expect(init).toContain("joined among a person's own is moved, one copy kept.");
-    expect(init).toContain("before 0.7.0 has no prompt hook: none is written for it; the");
-    expect(init).toContain("one an init wrote is taken away with --replace, and one");
-    expect(init).toContain("joined among a person's own is left for them to take away.");
+  it("keeps the operational advice named by standing instructions on the command pages", async () => {
+    const inbox = (await cli(["help", "inbox"])).stdout;
+    expect(inbox).toContain("every 15 minutes until inbox lists");
+    expect(inbox).toContain("even an empty list");
+    expect(inbox).toContain("fetch-return");
+    const handOver = (await cli(["help", "hand-over"])).stdout;
+    expect(handOver).toContain("read --ack");
+    expect(handOver).toContain("ack <delivery>");
+    expect(handOver).toContain("deadline");
+    expect(handOver).toContain("Keep listening until hand-over");
+    expect(handOver).toContain("ack as done");
   });
 
-  it("says what only some sessions need where the standing instructions point to it (#324)", async () => {
-    const flat = (text: string): string => text.replace(/\s+/gu, " ");
-    const inbox = flat((await cli(["inbox", "--help"])).stdout);
-    const handOver = flat((await cli(["hand-over", "--help"])).stdout);
-
-    // The outage probe: when it ends, and what does not end it (the second review of PR #320).
-    expect(inbox).toContain(
-      'After the listener\'s "server failing:" line, run it about every 15 minutes until it lists, empty or not',
+  it("keeps detailed guidance in the linked reference", () => {
+    const section = (name: string) => reference.split(`\n### ${name}\n`)[1]?.split("\n### ")[0];
+    expect(section("apply")).toContain("After the apply, the old session can hand over during the drain");
+    expect(section("init")).toContain("in any other folder, a subfolder included, needs --here.");
+    expect(section("init")).toContain("joined among a person's own is moved, one copy kept.");
+    expect(section("init")).toContain("before 0.7.0 has no prompt hook");
+    expect(section("init")).toContain("joined among a person's own is left for them to take away.");
+    expect(section("inbox")).toContain("a listener armed again counts afresh");
+    expect(section("inbox")).toContain("A refusal from inbox does not end the wait for mail");
+    expect(section("inbox")).toContain('A notice or a "returned:" line from the listener does not end it');
+    expect(section("inbox")).toContain('None of "server answering:", "draining:" and "charter changed:"');
+    expect(section("hand-over")).toContain("mail an earlier session acked does not");
+    expect(section("hand-over")).toContain(
+      "goes back at the hand-over, or when that time passes, unless acked as done",
     );
-    // The second review of PR #532: the listener's catch-up can print before a receive works.
-    expect(inbox).toContain(
-      'A notice or a "returned:" line from the listener does not end it, since as it starts the listener prints again what this session has not acked, which can come before a receive works',
-    );
-    // The second review of PR #325: the last two can come from a token's renewal or a charter left due.
-    expect(inbox).toContain(
-      'None of "server answering:", "draining:" and "charter changed:" shows that mail moves, since each can come before a receive works',
-    );
-    expect(inbox).toContain('a listener armed again counts afresh, so it may never print "server answering:"');
-    expect(inbox).toContain("A refusal from inbox does not end the wait for mail");
-    expect(inbox).toContain("read and ack each notice once, and read each return once with fetch-return");
-    // The drain's hand-over, which the instructions name only by this help.
-    expect(handOver).toContain('To hand over after a "draining:" line');
-    // The drain's limit, which the line gives as a time: both things that happen when it runs out (#330).
-    expect(handOver).toContain(
-      "when the line gives a time, hand over before it, since the drain ends then by itself and the session's calls are refused after",
-    );
-    expect(handOver).toContain("goes back to its sender at the hand-over, or when that time passes");
-    // read --ack acks nothing while the position drains, so its help names the plain ack a session acks with (#348).
-    expect(handOver).toContain(
-      "From then on read --ack acks no receipt, and says so: ack receipt, with ack <delivery>, only of what you will deal with.",
-    );
-    expect(handOver).toContain("mail an earlier session acked does not, even if this one never did");
-    // Mail for one session goes back whatever its receipt, so the hand-over names the ack that keeps it (#360).
-    expect(handOver).toContain(
-      'Mail sent to this session alone, which read shows with a "to:" line, goes back at the hand-over, or when that time passes, unless acked as done, receipt acked or not: ack it as done once you have dealt with it or passed it on.',
-    );
-    expect(handOver).toContain(
-      'Keep the listener armed until you run hand-over, and never again after; a later "draining:" line asks nothing more',
-    );
-  });
-
-  it("tells an owner that end-drain on a retired position still returns mail a cut-off end left, ending with 1", async () => {
-    // positions --as-person names end-drain on a retired row with mail waiting (#309).
-    const help = (await cli(["end-drain", "--help"])).stdout;
-
-    const words = help.replace(/\s+/g, " ");
-    expect(words).toContain(
-      "On a position already retired, named by its id, it is refused and ends with 1, but still returns any mail a cut-off end of its drain left; a key names a draining position alone.",
-    );
-    expect(words).toContain("--position <key|id> The draining position, or by its id one retired.");
+    expect(section("end-drain")).toContain("ends with 1, but still returns any mail");
   });
 
   it("prints only the command's own part, never another's", async () => {
