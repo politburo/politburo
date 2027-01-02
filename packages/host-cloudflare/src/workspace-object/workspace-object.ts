@@ -3,6 +3,7 @@ import {
   type AckProcessing,
   ackProcessing,
   addDuration,
+  type BrowserSendRequest,
   type CallContext,
   type ChooseDelivery,
   type ConversationCursor,
@@ -27,13 +28,16 @@ import {
   readPersonalDelivery,
   readPersonalInbox,
   readReplyOutcome,
+  readSendOutcome,
   removeFromWorkspace,
   replyFromBrowser,
   runDue,
   Secret,
+  type SendOutcome,
   type Served,
   type SqlValue,
   type StorageTransaction,
+  sendFromBrowser,
   serveHttp,
   type TellPeople,
   topologyApplied,
@@ -270,12 +274,23 @@ export class WorkspaceObject extends DurableObject {
     person: string,
     scope?: TreeScope,
     before?: ConversationCursor,
-  ): Promise<(WorkspaceTree & { conversation?: BrowserConversation }) | undefined> {
+  ): Promise<(WorkspaceTree & { conversation?: BrowserConversation; numbered?: WorkspaceTree["target"] }) | undefined> {
     if (!(await topologyApplied(this.storage))) return undefined;
     const { now } = callContext();
     await this.#openWorkspace(now);
-    const tree = await workspaceTree(this, { person, now });
-    if (!tree || !scope) return tree;
+    // The first read can check whether to offer a separate position link.
+    // Never use that address as the default, even for a vacant position.
+    const latest =
+      scope?.topology && scope.position && !before ? { topology: scope.topology, position: scope.position } : undefined;
+    const first = await workspaceTree(this, {
+      person,
+      now,
+      ...(latest
+        ? { selection: { topology: latest.topology, to: { kind: "position", position: latest.position } } }
+        : {}),
+    });
+    if (!first || !scope) return first;
+    const { target: numbered, ...tree } = first;
     const topology = tree.topologies.find((t) => t.name === scope.topology);
     if (
       (scope.topology && !topology) ||
@@ -289,7 +304,26 @@ export class WorkspaceObject extends DurableObject {
       workspace: this.#workspace(),
       caller: { kind: "person", id: person },
     });
-    return thread.ok ? { ...tree, conversation: thread.value } : undefined;
+    if (!thread.ok) return undefined;
+    const result = { ...tree, conversation: thread.value };
+    const row = topology?.positions.find((entry) => entry.id === scope.position);
+    if (!topology || !row || before || row.state === "retired") return result;
+    // Check each offered address independently. The send checks the exact
+    // selection again, even if a replacement overtakes this page.
+    const target =
+      row.generation === undefined
+        ? undefined
+        : (
+            await workspaceTree(this, {
+              person,
+              now,
+              selection: {
+                topology: topology.name,
+                to: { kind: "session", position: row.id, generation: row.generation },
+              },
+            })
+          )?.target;
+    return { ...result, ...(target ? { target } : {}), ...(numbered ? { numbered } : {}) };
   }
 
   /** Private browser RPC. The directory supplies the person after checking the session. */
@@ -339,6 +373,32 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /** Private RPC. The directory supplies the verified caller and the workspace reviewed with this draft. */
+  async sendOutcomeFor(request: {
+    readonly workspace: string;
+    readonly caller: PersonalInboxRead["caller"];
+    readonly input: BrowserSendRequest;
+  }): Promise<SendOutcome | undefined> {
+    if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return undefined;
+    await this.#openWorkspace(callContext().now);
+    return readSendOutcome(this, request);
+  }
+
+  async sendTreeMessage(request: {
+    readonly workspace: string;
+    readonly caller: PersonalInboxRead["caller"];
+    readonly input: BrowserSendRequest;
+  }): Promise<"sent" | "waiting" | "unconfirmed"> {
+    if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return "unconfirmed";
+    const context = callContext();
+    await this.#openWorkspace(context.now);
+    const answer = await sendFromBrowser(
+      { storage: this.storage, wake: this.#wake, notify: this.holds, pageHints: this.pageHints },
+      { ...request, context },
+    );
+    // A retry denied after role loss cannot tell the browser its earlier send failed.
+    return !answer.ok ? "unconfirmed" : answer.value.closedAt === undefined ? "sent" : "waiting";
+  }
+
   async replyOutcomeFor(request: {
     readonly workspace: string;
     readonly caller: PersonalInboxRead["caller"];

@@ -9,9 +9,43 @@ class TreeController extends Controller {
     this.branches = [...this.list.querySelectorAll("details")];
     this.phone = matchMedia("(max-width: 700px)");
     this.key = "politburo:tree";
-    this.restore();
+    this.earlierSends();
+    // The reply controller marks corrections and pending checks during connect.
+    queueMicrotask(() => this.restore());
     this.observer = new ResizeObserver(() => this.reveal(this.selected));
     this.observer.observe(this.list);
+  }
+  earlierSends() {
+    const template = this.element.querySelector("template[data-earlier]");
+    if (!template) return;
+    const numbered = template.dataset.numbered === "yes";
+    const blocked = new RegExp(template.dataset.blocked);
+    const prefix = `politburo.reply.${template.dataset.earlier}.`;
+    const current = template.parentElement.querySelector("[data-draft]")?.dataset.draft;
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (!key.startsWith(prefix) || key === `politburo.reply.${current}`) continue;
+        const generation = key.slice(prefix.length);
+        if (numbered ? generation !== "position" : !/^[1-9]\d*$/.test(generation)) continue;
+        const saved = JSON.parse(sessionStorage.getItem(key));
+        if (!saved?.id) continue;
+        if (blocked.test(saved.body) || blocked.test(saved.reference)) {
+          sessionStorage.removeItem(key);
+          continue;
+        }
+        const form = template.content.firstElementChild.cloneNode(true);
+        form.elements.command.value = `${generation}:${saved.id}`;
+        for (const name of ["body", "kind", "reference"]) form.elements[name].value = saved[name];
+        form.querySelector("p").textContent = saved.body;
+        form.querySelector("button").textContent = numbered
+          ? "Check result for position"
+          : `Check result for session ${generation}`;
+        template.before(form);
+      }
+      template.remove();
+    } catch {
+      // The current editor handles unavailable tab storage.
+    }
   }
   disconnect() {
     this.observer?.disconnect();
@@ -78,6 +112,7 @@ class TreeController extends Controller {
       for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
         branch.open = true;
     }
+    if (this.element.querySelector(".composer[data-focus]") || hasFocusChoice()) return;
     if (this.selected && this.phone.matches) {
       document.getElementById("position-detail").focus({ preventScroll: true });
       return;
@@ -93,7 +128,11 @@ class TreeController extends Controller {
     }
   }
   returned(event) {
-    if (event.persisted) this.restore();
+    if (!event.persisted) return;
+    const sent = this.element.querySelector("form.composer[data-submitting]");
+    // Even a cached POST response must resume with a GET, never a resubmission.
+    if (sent) location.replace(sent.getAttribute("action"));
+    else this.restore();
   }
   focus(event) {
     this.lastFocus = event.target;
@@ -103,4 +142,6 @@ class TreeController extends Controller {
     if (!branch.open && branch.contains(this.lastFocus)) branch.querySelector("summary").focus();
   }
 }
-Application.start().register("tree", TreeController);
+const app = Application.start();
+app.register("tree", TreeController);
+app.register("reply", ReplyController);

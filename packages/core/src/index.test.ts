@@ -242,6 +242,7 @@ const VALUES = [
   "silentPushNotices",
   "silentTellPeople",
   "standingInviteField",
+  "standingInvitePattern",
   "takeOver",
   "takeOverAnswer",
   "takeOversNeeded",

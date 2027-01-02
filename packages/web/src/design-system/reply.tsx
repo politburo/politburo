@@ -1,4 +1,4 @@
-import { type Secret, visibleLine } from "@politburo/core";
+import { type Secret, standingInvitePattern, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import { Body } from "./text.tsx";
 export type ReplyView = {
@@ -17,7 +17,13 @@ export type ReplyView = {
   readonly readOnly?: boolean;
   readonly action?: string;
 };
-export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element {
+export function Reply({
+  model: m,
+  send,
+}: {
+  readonly model: ReplyView;
+  readonly send?: { direct: boolean };
+}): JSX.Element {
   if (m.readOnly)
     return (
       <section
@@ -41,7 +47,7 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
     );
   const pending = m.state === "pending" || m.state === "retry";
   const invalid = m.state === "reference";
-  const label = visibleLine(`Reply to ${m.label}`);
+  const label = visibleLine(`${send ? "Message" : "Reply"} to ${m.label}`);
   return (
     <form
       class="composer"
@@ -52,6 +58,7 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
       data-state={m.state}
       data-id={m.id}
       data-previous={m.previous}
+      data-blocked={standingInvitePattern}
       data-action="input->reply#save submit->reply#submit"
     >
       <input type="hidden" name="command" value={m.command} />
@@ -69,9 +76,11 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
             <label>
               <input type="radio" name="kind" value="inform" checked={m.kind === "inform"} /> Inform
             </label>
-            <label>
-              <input type="radio" name="kind" value="direct" checked={m.kind === "direct"} /> Ask for work
-            </label>
+            {(!send || send.direct) && (
+              <label>
+                <input type="radio" name="kind" value="direct" checked={m.kind === "direct"} /> Ask for work
+              </label>
+            )}
           </div>
           <details open={!!m.reference || invalid}>
             <summary>Add a reference</summary>
@@ -99,7 +108,13 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
           )}
           <div class="reply-line">
             <textarea name="body" rows={3} placeholder={label} aria-label={label} required>{`\n${m.body}`}</textarea>
-            <button class="reply-send" type="submit" name="action" value="send" aria-label="Send reply">
+            <button
+              class="reply-send"
+              type="submit"
+              name="action"
+              value="send"
+              aria-label={send ? "Send message" : "Send reply"}
+            >
               <svg
                 viewBox="0 0 24 24"
                 width="22"
@@ -131,7 +146,7 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
         </button>
         {m.state === "retry" && (
           <button type="submit" name="action" value="retry">
-            Retry identical reply
+            {send ? "Retry identical message" : "Retry identical reply"}
           </button>
         )}
       </div>

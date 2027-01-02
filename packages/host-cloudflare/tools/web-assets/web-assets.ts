@@ -35,14 +35,14 @@ The Software is provided "as is," without warranty of any kind, express or impli
 export function bundledAssetsModule(): string {
   const turbo = packageFile("@hotwired/turbo", "dist/turbo.es2017-esm.js");
   const stimulus = packageFile("@hotwired/stimulus", "dist/stimulus.js");
-  const inbox = ["live-inbox.js", "live-page.js", "inbox-controller.js"]
-    .map((file) => readFileSync(join(PACKAGE, "../web/src/inbox", file), "utf8"))
-    .join("\n")
-    .replace("./stimulus.js", `/assets/stimulus-${hash(stimulus.body)}.js`);
-  const tree = readFileSync(join(PACKAGE, "../web/src/workspace-tree/tree-controller.js"), "utf8").replace(
-    "./stimulus.js",
-    `/assets/stimulus-${hash(stimulus.body)}.js`,
-  );
+  function controllers(...files: string[]) {
+    return ["design-system/reply-controller.js", ...files]
+      .map((file) => readFileSync(join(PACKAGE, "../web/src", file), "utf8"))
+      .join("\n")
+      .replace("./stimulus.js", `/assets/stimulus-${hash(stimulus.body)}.js`);
+  }
+  const inbox = controllers("inbox/live-inbox.js", "inbox/live-page.js", "inbox/inbox-controller.js");
+  const tree = controllers("workspace-tree/tree-controller.js");
   const passkeys = passkeyAssets(`/assets/stimulus-${hash(stimulus.body)}.js`);
   const assets: readonly Asset[] = [
     { name: "passkeys", extension: "js", type: "text/javascript; charset=utf-8", body: passkeys.body },
