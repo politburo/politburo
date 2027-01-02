@@ -57,13 +57,13 @@ async function team(topology = "build") {
         ),
       ),
     );
-  const outgoing = async (id: string, to: object = { kind: "position", position: lead }) =>
+  const outgoing = async (id: string, to: object = { kind: "position", position: lead }, now = 10_000) =>
     sentAnswer.parse(
       resultOf(
         await world.post(
           "send",
           { commandId: id, topology, to, kind: "inform", body: id, reference: "urn:test" },
-          { ...viewer, headers: { "politburo-sessions": "reads" } },
+          { ...viewer, now, headers: { "politburo-sessions": "reads" } },
         ),
       ),
     );
@@ -373,7 +373,7 @@ async function unrelated(count: number) {
       tx.exec(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
    INSERT INTO events (stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
-   SELECT 'message','unrelated-'||i,1,type,v,asserted_by,occurred_at,recorded_at,'other-'||i,payload
+   SELECT 'message','unrelated-'||i,1,type,v,asserted_by,occurred_at+i,recorded_at+i,'other-'||i,payload
    FROM events CROSS JOIN n WHERE sequence=(SELECT MAX(sequence) FROM events WHERE type='MessageStored')`,
         [count],
       ),
@@ -386,7 +386,7 @@ it.each([498, 499])(
   async (extra) => {
     const { incoming, outgoing, lead, spare } = await team();
     await incoming("match");
-    await outgoing("miss", { kind: "position", position: spare });
+    await outgoing("miss", { kind: "position", position: spare }, 11_000);
     await unrelated(extra);
     const request = { ...scope, position: made(positionId(lead)) };
     const queries: string[] = [];
@@ -394,6 +394,7 @@ it.each([498, 499])(
     expect(queries.filter((sql) => sql.includes("type='MessageStored'"))).toHaveLength(5);
     if (extra === 499) {
       expect(first.entries).toEqual([]);
+      expect(first.searchedThrough).toBe(11_000);
       expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
       if (!first.older) throw new Error("Missing sparse cursor");
       expect((await page({ ...request, before: first.older })).entries).toMatchObject([{ body: "match" }]);
@@ -717,12 +718,13 @@ it("preserves both older boundaries through an empty page of nonmatching team se
   );
   const position = added.positions.find((p) => p.key === "other/peer")?.id;
   if (!position) throw new Error("Missing peer");
-  await outgoing("other", { kind: "position", position });
+  await outgoing("other", { kind: "position", position }, 12_000);
   await unrelated(499);
   const request = selectedTeam("app");
   const queries: string[] = [];
   const first = await page(request, queries);
   expect(first.entries).toEqual([]);
+  expect(first.searchedThrough).toBe(12_000);
   expect(queries.filter((q) => q.includes("type='MessageStored'"))).toHaveLength(5);
   expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
   if (!first.older) throw new Error("Missing sparse cursor");
