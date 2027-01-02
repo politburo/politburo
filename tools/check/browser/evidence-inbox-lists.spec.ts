@@ -184,6 +184,7 @@ test("a live Done page refreshes listening status without moving keyboard focus"
   const listening = await (await request.get("/gallery/inbox/done-listening")).text();
   let socket: WebSocketRoute | undefined;
   let fragment = quiet;
+  let gone = false;
   const seen: string[] = [];
   await page.routeWebSocket("**/*", (ws) => {
     socket = ws;
@@ -206,7 +207,7 @@ test("a live Done page refreshes listening status without moving keyboard focus"
           continuity: "gallery",
           form: { page: "example", revision: 0, csrf: "" },
           refresh: "/workspaces?live=refresh&segment=done",
-          sockets: [{ workspace: "shop", address: "/example" }],
+          sockets: gone ? [] : [{ workspace: "shop", address: "/example" }],
         },
       });
     if (live !== "refresh") return route.abort();
@@ -239,6 +240,15 @@ test("a live Done page refreshes listening status without moving keyboard focus"
   await expect(action).toHaveAttribute("href", /segment=done/);
   await expect(action.locator(".mail-listener")).toHaveAttribute("data-listening", "true");
   expect(seen).toEqual(["open-done", "refresh-done", "refresh-done"]);
+  gone = true;
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await expect(page.locator(".mail-empty")).toHaveText("Nothing done yet");
+  await expect(page.locator("#status")).toHaveText("Live");
+  await expect(page.locator(".mail-row")).toHaveCount(0);
+  expect(seen.at(-1)).toBe("open-done");
 });
 
 test("a filtered list keeps the row under the pointer through partial access and recovery", async ({
@@ -260,7 +270,11 @@ test("a filtered list keeps the row under the pointer through partial access and
     [many, filtered] as const,
   );
   let partial = false;
-  await page.routeWebSocket("**/*", () => {});
+  let removed = false;
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket("**/*", (ws) => {
+    socket = ws;
+  });
   await page.route("**/workspaces?*", (route) => {
     const req = route.request();
     const live = new URL(req.url()).searchParams.get("live");
@@ -282,13 +296,13 @@ test("a filtered list keeps the row under the pointer through partial access and
         parentProof: "",
         workspace: "shop",
         form: { page: "example", revision: parent + 1, csrf: "" },
-        rows: Array.from({ length: 40 }, (_, i) => ({ workspace: "shop", delivery: `copy-${i}` })),
-        unread: 3,
-        empty: false,
+        rows: removed ? [] : Array.from({ length: 40 }, (_, i) => ({ workspace: "shop", delivery: `copy-${i}` })),
+        unread: removed ? 0 : 3,
+        empty: removed,
         warning: partial,
         refresh: false,
-        removed: false,
-        fragment: many,
+        removed,
+        fragment: removed ? undefined : many,
       },
     });
   });
@@ -317,4 +331,9 @@ test("a filtered list keeps the row under the pointer through partial access and
     // Chromium scrolls in whole pixels but line boxes can have fractional heights.
     expect(Math.abs(Number(current.y) - Number(anchor.y))).toBeLessThanOrEqual(0.5);
   }
+  removed = true;
+  socket?.send("changed");
+  await expect(page.locator(".mail-empty")).toHaveText("No matching mail");
+  await expect(page.locator("[data-filter]")).toHaveText("Filtered inbox");
+  await expect(page.locator('option[value="shop"], .mail-row')).toHaveCount(0);
 });

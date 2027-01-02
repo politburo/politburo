@@ -26,6 +26,12 @@ it("keeps a valid Older link from the combined inbox in the original scope", () 
 });
 
 it.each([
+  "combined=",
+  "combined=0",
+  "combined=1&combined=1",
+  "combined=1&segment=open",
+  "combined=1&segment=done",
+  `combined=1&before=${before}`,
   "segment=",
   "segment=all",
   "segment=sent",

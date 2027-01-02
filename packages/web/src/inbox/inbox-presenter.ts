@@ -27,7 +27,11 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
   const permitted = (boundaries: Scope["before"]) => new Map([...boundaries].filter(([name]) => allowed.has(name)));
   const scope: Scope = {
     before: permitted(view.scope.before),
-    ...(view.scope.segment ? { segment: view.scope.segment } : {}),
+    ...(view.scope.segment
+      ? { segment: view.scope.segment }
+      : view.scope.combined || view.scope.before.size
+        ? { combined: true as const }
+        : {}),
     ...(view.scope.topology ? { topology: view.scope.topology } : {}),
     ...(view.scope.workspace && allowed.has(view.scope.workspace) ? { workspace: view.scope.workspace } : {}),
   };
@@ -101,7 +105,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
     workspace: scope.workspace ?? "",
     retry: inboxPath(navigation, { retry: "1" }),
     back,
-    segment: scope.segment ?? (view.scope.before.size ? "combined" : "open"),
+    segment: scope.segment ?? (scope.combined ? "combined" : "open"),
     openList: inboxPath({ ...navigation, before: new Map(), segment: "open" }),
     doneList: inboxPath({ ...navigation, before: new Map(), segment: "done" }),
     clear: inboxPath({ before: new Map(), segment: scope.segment ?? "open" }),
@@ -116,7 +120,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
               ? "Couldn’t load mail"
               : page.count.kind === "known"
                 ? emptyInbox(
-                    Boolean(view.scope.workspace || view.scope.topology || view.scope.before.size),
+                    Boolean(view.scope.workspace || view.scope.topology || view.scope.before.size || scope.combined),
                     scope.segment === "done",
                   )
                 : "No matching mail in workspaces that answered",

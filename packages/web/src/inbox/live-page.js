@@ -14,7 +14,8 @@ export function watchPage(root, times) {
   }
   const scope = new URL("/workspaces", location.origin);
   for (const [key, value] of params)
-    if (value && ["workspace", "topology", "before", "segment"].includes(key)) scope.searchParams.append(key, value);
+    if (value && ["workspace", "topology", "before", "segment", "combined"].includes(key))
+      scope.searchParams.append(key, value);
   const selected = params.get("in");
   const delivery = params.get("delivery");
   const list = root.querySelector(".mail-list");
@@ -169,7 +170,23 @@ export function watchPage(root, times) {
     root.dataset.selected = shown ? "yes" : "no";
     root.querySelector(".frame-brand a").hash = shown ? "detail-menu" : "menu";
   }
+  function showEmpty(shown) {
+    let empty = list.querySelector(".mail-empty");
+    if (!shown) empty?.remove();
+    else {
+      if (!empty) {
+        empty = document.createElement("p");
+        empty.className = "mail-empty";
+        empty.setAttribute("role", "status");
+        coverage.after(empty);
+      }
+      const filtered = ["workspace", "topology", "before", "combined"].some((key) => scope.searchParams.has(key));
+      empty.textContent = emptyInbox(filtered, scope.searchParams.get("segment") === "done");
+    }
+  }
   function remove(name) {
+    const filter = coverage.querySelector("[data-filter]");
+    if (filter && name === scope.searchParams.get("workspace")) filter.textContent = "Filtered inbox";
     for (const link of navigation.querySelectorAll(".mail-teams a")) if (link.textContent === name) link.remove();
     if (!navigation.querySelector(".mail-teams a")) navigation.querySelector(".mail-teams")?.remove();
     for (const row of rows()) if (workspaceOf(row) === name) row.remove();
@@ -304,7 +321,7 @@ export function watchPage(root, times) {
       showCount(complete && !names.size ? 0 : null, !complete);
       older?.remove();
       older = null;
-      if (!complete) list.querySelector(".mail-empty")?.remove();
+      if (!complete || !names.size) showEmpty(complete && !names.size);
       message("Checking inbox", undefined, true);
       panes.hidden = false;
       restoreAnchor(anchor);
@@ -345,18 +362,7 @@ export function watchPage(root, times) {
         cursor = row.nextElementSibling;
       }
       for (const row of kept.values()) row.remove();
-      let empty = list.querySelector(".mail-empty");
-      if (!change.empty) empty?.remove();
-      else {
-        if (!empty) {
-          empty = document.createElement("p");
-          empty.className = "mail-empty";
-          empty.setAttribute("role", "status");
-          coverage.after(empty);
-        }
-        const filtered = ["workspace", "topology", "before"].some((key) => scope.searchParams.has(key));
-        empty.textContent = emptyInbox(filtered, scope.searchParams.get("segment") === "done");
-      }
+      showEmpty(change.empty);
       if (change.older) {
         if (!older) {
           older = document.createElement("a");

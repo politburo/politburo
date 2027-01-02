@@ -33,7 +33,7 @@ export function pageScope(params: URLSearchParams): Scope | undefined {
   )
     return undefined;
   for (const key of params.keys())
-    if (!["live", "workspace", "topology", "before", "segment"].includes(key)) return undefined;
+    if (!["live", "workspace", "topology", "before", "segment", "combined"].includes(key)) return undefined;
   const scope = readScope(params);
   if (
     !scope ||
@@ -68,7 +68,10 @@ export async function readerProof(session: Session, requested: Scope): Promise<s
 }
 
 export async function startPage(session: Session, requested: Scope, initial: InboxPage): Promise<Response> {
-  const scope = initial.retry;
+  // Dropping a refused workspace must not turn the last combined cursor
+  // into a fresh To deal with request when the signed form round-trips.
+  const scope: Scope =
+    !requested.segment && !initial.retry.before.size ? { ...initial.retry, combined: true } : initial.retry;
   const context = { session, scope, page: crypto.randomUUID() };
   const missing = initial.missing.filter((name) => scope.before.has(name));
   const view = collectPage(scope, initial.answers, initial.count.kind === "known", new Set(missing));
@@ -191,7 +194,7 @@ export async function updatePage(
           },
           person: session.person,
           scope,
-          choices: await rowChoices(session, change.page),
+          choices: await rowChoices(session, change.page, scope),
           ...(selection ? { selection } : {}),
           ...(exchange ? { exchange } : {}),
         })

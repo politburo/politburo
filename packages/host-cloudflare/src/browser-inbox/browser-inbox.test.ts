@@ -1360,3 +1360,37 @@ it("keeps old combined boundaries separate from both fresh segment links", async
     before: { scope: "a".repeat(64), at: 100, sequence: 10 },
   });
 });
+
+it("keeps checked combined forms after the last boundary disappears, without echoing the refused name", async () => {
+  const { read, post, chooseMail, inboxFor } = fixture(["known", "private-name"], true);
+  inboxFor.mockResolvedValue({ ...answer, entries: [{ ...entry, state: "done" }], unread: 0 });
+  const old = `before=private-name:${"a".repeat(64)}:100:10`;
+  const html = await read(`?${old}`);
+  expect(html).not.toContain("private-name");
+  expect(html).toContain("Older mail from both views");
+  expect(html).toContain("A private copy");
+  expect(html).toContain("retry=1&amp;combined=1");
+  expect(html).toContain("delivery=copy&amp;combined=1");
+  const body = choice(html);
+  expect((await post(body)).status).toBe(403);
+  expect(chooseMail).not.toHaveBeenCalled();
+  const result = await post(body, "/workspaces?in=known&delivery=copy&combined=1");
+  expect(result.headers.get("location")).toBe("/workspaces?in=known&delivery=copy&combined=1");
+  expect(await read("?retry=1&combined=1")).toContain("A private copy");
+  for (const query of [old, "combined=1"]) {
+    const tab: Live = JSON.parse(await read(`?live=open&${query}`));
+    expect(tab.refresh).toBe("/workspaces?live=refresh&combined=1");
+    expect(JSON.stringify(tab)).not.toContain("private-name");
+    inboxFor.mockClear();
+    expect((await post(formOf(tab), "/workspaces?live=refresh")).status).toBe(403);
+    expect(inboxFor).not.toHaveBeenCalled();
+    const refresh = await post(formOf(tab), tab.refresh);
+    expect(refresh.status).toBe(200);
+    const { fragment } = await refresh.json<{ fragment: string }>();
+    expect(fragment).toContain("delivery=copy&amp;combined=1");
+    expect(fragment).not.toContain("private-name");
+    expect(inboxFor).toHaveBeenCalledExactlyOnceWith({ caller: { kind: "person", id: "viewer" } });
+  }
+  inboxFor.mockResolvedValue(undefined);
+  expect(await read("?combined=1")).not.toContain("A private copy");
+});

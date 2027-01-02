@@ -115,6 +115,19 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".frame-count")).toHaveText(/^1\+?$/);
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
+      // The only legacy boundary belongs to a workspace outside the checked list.
+      await page.goto(`${origin}/workspaces?workspace=${workspace}&before=absent:${"a".repeat(64)}:100:10`);
+      await expect(page.getByText("Older mail from both views")).toBeVisible();
+      await expect(page.locator("[data-retry]")).toHaveAttribute("href", /combined=1/);
+      await expect(page.locator(".mail-list")).not.toContainText("absent");
+      await open.press("Enter");
+      await expect(page.locator(".mail-detail")).toContainText("Received");
+      expect(new URL(page.url()).searchParams.get("combined")).toBe("1");
+      await page.locator(".mail-back").click();
+      await expect(page.getByText("Older mail from both views")).toBeVisible();
+      await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(0);
+      await page.getByRole("link", { name: "To deal with", exact: true }).click();
+      await expect(page).toHaveURL(`${origin}/workspaces?segment=open&workspace=${workspace}`);
     });
     test("inline reply keeps a single attempt through correction, recovery and a double tap", async ({
       page,
