@@ -1,11 +1,10 @@
-// Unregistered. Only the isolated browser fixture imports this module.
 // The caller owns rendering and supplies the scope of this tab.
 export function followInbox(scope, view) {
   let active;
   let retry;
   let delay = 1000;
   let last;
-  let continuity;
+  let continuity = view.continuity;
   let ended = false;
   let away = false;
 
@@ -76,7 +75,11 @@ export function followInbox(scope, view) {
         const name = run.pending.values().next().value;
         run.pending.delete(name);
         const parent = run.form;
-        const result = await read(run, run.refresh, new URLSearchParams({ ...parent, workspace: name }));
+        const result = await read(
+          run,
+          run.refresh,
+          new URLSearchParams({ ...parent, workspace: name, ...view.detail?.(name) }),
+        );
         if (!current(run)) return;
         if (
           result.workspace !== name ||
@@ -195,7 +198,10 @@ export function followInbox(scope, view) {
       const same = typeof continuity === "string" && continuity.length > 0 && continuity === initial.continuity;
       if (!same) last = undefined;
       continuity = initial.continuity;
-      view.scope(run.waiting, same, !run.incomplete);
+      if (view.scope(new Set(run.waiting), same, !run.incomplete, initial) === false) {
+        stop();
+        return;
+      }
       for (const [address, names] of addresses) run.queue.push({ address, names });
       connect(run);
       void drain(run);

@@ -1,11 +1,6 @@
-import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { webCommand } from "../web-command.ts";
 
-// Navigate to a real Worker document first. A fulfilled navigation lacks
-// the local address space Chromium needs to open a loopback WebSocket.
-// Only this test tab receives the isolated HTML and modules. Every read,
-// subscription, form submission and delivery goes through the real Worker.
 const origin = "http://127.0.0.1:4174";
 const owner = "browser-test-only-synthetic-owner-12345";
 test.use({ trace: "off", screenshot: "off", video: "off" });
@@ -59,7 +54,7 @@ async function signIn(page: Page) {
   await expect(page).toHaveURL(`${origin}/workspaces`);
 }
 
-test("a real local delivery triggers one checked read and no ordinary page connection", async ({ page }) => {
+test("an ordinary inbox follows a local delivery without opening the message", async ({ page }) => {
   const name = `live-${crypto.randomUUID()}`;
   const send = await workspace(name);
   const sockets: string[] = [];
@@ -69,36 +64,26 @@ test("a real local delivery triggers one checked read and no ordinary page conne
     if (new URL(request.url()).searchParams.get("live") === "refresh") updates++;
   });
   await signIn(page);
-  expect(sockets).toEqual([]);
-  const modules = "../../../../packages/web/src/inbox/";
-  for (const file of ["live-inbox.js", "live-view.js"]) {
-    const body = readFileSync(new URL(modules + file, import.meta.url), "utf8");
-    await page.route(`${origin}/${file}`, (route) => route.fulfill({ contentType: "text/javascript", body }));
-  }
-  const body = readFileSync(new URL("./fixture.html", import.meta.url), "utf8").replace(
-    'followInbox("/workspaces",',
-    `followInbox("/workspaces?workspace=${name}",`,
-  );
-  await page.goto(`${origin}/workspaces?workspace=${name}`);
-  await page.route(`${origin}/fixture.js`, (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: body.split('<script type="module">')[1]?.split("</script>")[0] ?? "",
-    }),
-  );
-  await page.evaluate((html) => {
-    document.body.replaceChildren(...new DOMParser().parseFromString(html, "text/html").body.children);
-  }, body);
-  await page.addScriptTag({ type: "module", url: "/fixture.js" });
-  await expect.poll(() => updates, { timeout: 15000 }).toBe(1);
+  await page.goto(`${origin}/workspaces?workspace=${name}`, { waitUntil: "commit" });
+  const baseline = updates;
+  const started = sockets.length;
+  await expect.poll(() => updates - baseline, { timeout: 15000 }).toBe(1);
   await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
-  expect(sockets).toEqual(["/workspaces"]);
+  expect(sockets.slice(started)).toEqual(["/workspaces"]);
   await send("after-connection");
   await expect(page.getByText("after-connection", { exact: true })).toHaveCount(1);
-  expect(updates).toBe(2);
-  await page.goBack();
-  await expect(page).toHaveURL(`${origin}/workspaces`);
-  expect(sockets).toHaveLength(1);
+  expect(updates - baseline).toBe(2);
+  const row = page.locator(".mail-row");
+  await expect(row).toHaveAttribute("data-new", "yes");
+  await row.getByRole("button").click();
+  await expect(page.locator(".mail-row")).toHaveAttribute("data-new", "no");
+  const draft = page.locator(".composer textarea");
+  await draft.fill("keep this draft");
+  await send("another-delivery");
+  await expect(page.locator(".mail-detail").getByText("another-delivery", { exact: true })).toBeVisible();
+  await expect(draft).toHaveValue("keep this draft");
+  await expect(draft).toBeFocused();
+  await expect(page.locator('.mail-row[data-new="yes"]')).toHaveCount(1);
 });
 
 test.describe("ordinary inbox without script", () => {

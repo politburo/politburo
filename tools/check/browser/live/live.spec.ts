@@ -312,6 +312,10 @@ for (const continuity of ["same", "same person new session", "other person", "ch
     if (continuity === "same") {
       await expect(draft).toBeFocused();
       expect(await page.locator("#list").evaluate((el) => el.scrollTop)).toBe(45);
+    } else {
+      expect(await page.locator("#list").evaluate((el) => el.scrollTop + el.clientHeight === el.scrollHeight)).toBe(
+        true,
+      );
     }
   });
 }
@@ -538,3 +542,22 @@ for (const selection of [true, false]) {
     if (selection) await expect(page.getByLabel("Draft")).toHaveValue("saved");
   });
 }
+
+test("visible retry hides a previous reader until the new answer is checked", async ({ page }) => {
+  const s = await reading(page);
+  s.wrongParent = true;
+  s.frames.get("a")?.send("changed");
+  await expect(page.getByText("Retry")).toBeVisible();
+  s.wrongParent = false;
+  s.continuity = "other";
+  const gate = Promise.withResolvers<void>();
+  s.wait = gate.promise;
+  await page.getByText("Retry").click();
+  await expect.poll(() => s.posts.length).toBe(3);
+  await expect(page.locator("#list button")).toHaveCount(0);
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+  gate.resolve();
+  await expect(page.locator("#list button")).toHaveCount(10);
+  expect(await page.locator("#list").evaluate((el) => el.scrollTop + el.clientHeight === el.scrollHeight)).toBe(true);
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+});

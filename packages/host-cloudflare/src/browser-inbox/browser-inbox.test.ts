@@ -1229,3 +1229,37 @@ it("compares continuity only within one sign-in, person and exact requested scop
   session.mockResolvedValue({ ...viewer, id: crypto.randomUUID() });
   expect(await same()).toBe(false);
 });
+
+it("renders actionable rows and the selected thread from the one checked workspace", async () => {
+  const { read, post, inboxFor, offline, refused } = fixture();
+  const tab: Live = JSON.parse(await read("?live=open"));
+  inboxFor.mockResolvedValue(withThread());
+  inboxFor.mockClear();
+  offline.mockClear();
+  refused.mockClear();
+  const response = await post(formOf(tab, { delivery: "copy" }), tab.refresh);
+  expect(response.status).toBe(200);
+  const result = await response.json<{ fragment: string }>();
+  expect(result.fragment.includes('class="mail-row"')).toBe(true);
+  expect(result.fragment.includes('class="thread"')).toBe(true);
+  expect(result.fragment.includes('name="csrf"')).toBe(true);
+  expect(inboxFor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ delivery: "copy" }));
+  expect(offline).not.toHaveBeenCalled();
+  expect(refused).not.toHaveBeenCalled();
+  expect((await post(formOf(tab, { history: "invalid" }), tab.refresh)).status).toBe(400);
+  expect((await post(formOf(tab, { delivery: "copy", everything: "no" }), tab.refresh)).status).toBe(400);
+});
+
+it("keeps a changed selection out of the refreshed detail and clears a checked refusal", async () => {
+  const { read, post, inboxFor } = fixture(["known"], true);
+  const tab: Live = JSON.parse(await read("?live=open"));
+  inboxFor.mockResolvedValueOnce(withThread());
+  const changed = await post(formOf(tab, { delivery: "else" }), tab.refresh);
+  const body = await changed.json<{ fragment: string }>();
+  expect(body.fragment.includes('class="mail-detail"')).toBe(false);
+  inboxFor.mockResolvedValueOnce(undefined);
+  const lost = await post(formOf(tab, { delivery: "copy" }), tab.refresh);
+  const result = await lost.json<{ removed: boolean; fragment?: string }>();
+  expect(result.removed).toBe(true);
+  expect(result.fragment === undefined).toBe(true);
+});
