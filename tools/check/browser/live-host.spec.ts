@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type Response, test } from "@playwright/test";
 import { webCommand } from "./web-command.ts";
 
 const origin = "http://127.0.0.1:4174";
@@ -395,6 +395,24 @@ for (const scenario of ["reply", "notice", "background"]) {
   });
 }
 
+// Read only the relevant responses on failure. Never print the form, socket address or page.
+async function capacityDiagnostic(response: Response, workspace: string) {
+  const kind = new URL(response.url()).searchParams.get("live");
+  const answer = await response.json().catch(() => null);
+  const coverage = ["known", "subtotal", "unavailable"].includes(answer?.coverage) ? answer.coverage : "absent";
+  const warning = typeof answer?.warning === "boolean" ? answer.warning : "absent";
+  const names = Array.isArray(answer?.sockets)
+    ? answer.sockets.map((socket: { workspace?: string }) => socket?.workspace)
+    : [answer?.workspace];
+  return {
+    kind,
+    status: response.status(),
+    coverage,
+    warning,
+    workspaces: names.map((name: unknown) => (name === workspace ? workspace : "other")),
+  };
+}
+
 test("a full workspace signals capacity to an opted-in browser without a page slot", async ({ page }) => {
   const name = `full-${crypto.randomUUID()}`;
   const send = await workspace(name);
@@ -450,18 +468,30 @@ test("a full workspace signals capacity to an opted-in browser without a page sl
   reader.on("request", (request) => {
     if (new URL(request.url()).searchParams.get("live") === "refresh") refreshes++;
   });
-  await reader.goto(`${origin}/workspaces?workspace=${name}`);
-  const status = reader.locator("#status");
-  await expect(status).toContainText("Workspace full");
-  expect(refreshes).toBe(0);
-  await send("while-full");
-  await expect(reader.locator(".mail-row")).toHaveCount(0);
-  await page.evaluate(() => document.dispatchEvent(new Event("release")));
-  await expect(page).toHaveTitle("Released");
-  await reader.locator("[data-live-retry]").click();
-  await expect(status).toHaveText("Live");
-  await expect(reader.getByText("while-full", { exact: true })).toBeVisible();
-  expect(refreshes).toBe(1);
-  await send("after-retry");
-  await expect(reader.getByText("after-retry", { exact: true })).toBeVisible();
+  const answers: Response[] = [];
+  reader.on("response", (response) => {
+    const url = new URL(response.url());
+    const kind = url.searchParams.get("live");
+    if (url.origin === origin && url.pathname === "/workspaces" && (kind === "open" || kind === "refresh"))
+      answers.push(response);
+  });
+  try {
+    await reader.goto(`${origin}/workspaces?workspace=${name}`);
+    const status = reader.locator("#status");
+    await expect(status).toContainText("Workspace full");
+    expect(refreshes).toBe(0);
+    await send("while-full");
+    await expect(reader.locator(".mail-row")).toHaveCount(0);
+    await page.evaluate(() => document.dispatchEvent(new Event("release")));
+    await expect(page).toHaveTitle("Released");
+    await reader.locator("[data-live-retry]").click();
+    await expect(status).toHaveText("Live");
+    await expect(reader.getByText("while-full", { exact: true })).toBeVisible();
+    expect(refreshes).toBe(1);
+    await send("after-retry");
+    await expect(reader.getByText("after-retry", { exact: true })).toBeVisible();
+  } catch (error) {
+    const diagnostics = await Promise.all(answers.map((answer) => capacityDiagnostic(answer, name)));
+    throw new Error(`Capacity check failed. Live responses ${JSON.stringify(diagnostics)}`, { cause: error });
+  }
 });
