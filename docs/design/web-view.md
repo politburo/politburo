@@ -18,7 +18,7 @@ Use different backgrounds for mail from me, to me and between other parties. Put
 
 The first two lines preview the text. Open the message for the full body and reference. Details gives the generation when present and the full time. With script, calendar days and times follow the reader’s time zone. Without script they use UTC and say so.
 
-**Receipt takes a deliberate action.** Choose an incoming message in the inbox, answer that message or press “Mark new messages received” in the conversation. Each is a POST. The last submits only the new deliveries addressed to this viewer on the displayed page, so a later arrival stays new. A reply acknowledges only its source. Label this consequence on the reply form. The reply and any new receipt commit together. On failure keep the draft.
+**Receipt takes a deliberate action.** Choose an incoming message in the inbox, answer that message or press “Mark received” in the conversation. Each is a POST. The last submits only the new deliveries addressed to this viewer on the displayed page, so a later arrival stays new. A reply acknowledges only its source. Label this consequence on the reply form. The reply and any new receipt commit together. On failure keep the draft.
 
 For a receipt without a reply, the core’s [`chooseDelivery`](../../packages/core/src/choose-delivery/choose-delivery.ts) checks a current role in the submitted `topology`, then the recipient and the displayed row’s `expectedTopology` against the delivery. As with [ordinary mailbox access](delivery-and-wake.md), a role anywhere in the workspace admits the person’s mail, even after they lose their role where it arrived. Reply authority stays separate. An absent delivery, another recipient and a different stamp all give `delivery_unknown` to an admitted caller. The ordinary handover and receipt decisions run in one transaction. If the delivery needs a handover, it records `choose` or `mark_received`. Both `delivery_receipt_already_acked` and `delivery_processing_already_acked` count as success without another event.
 
@@ -30,7 +30,7 @@ Show the message on reopening and count that delivery as received in a bulk acti
 
 A returned copy belongs to the original send. The conversation has its own Older cursor, independent of the inbox. A person can still read and acknowledge mail in a closed workspace.
 
-**Mark new messages received** submits a fixed list of at most 50 incoming New copies plus a selected New copy outside the page. Each has a fresh command id. Verify the origin, session and form proof covering the list, action, selected copy, workspace, history cursor, original topology and current admission topology. Run [one ordinary receipt](../decisions/633-choose-delivery.md) per copy. A receipt from another tab counts. Later arrivals wait. **Done with this message** uses a separate processing acknowledgement for one received copy.
+**Mark received** shows the number of new messages and submits a fixed list of at most 50 incoming New copies plus a selected New copy outside the page. Each has a fresh command id. Verify the origin, session and form proof covering the list, action, selected copy, workspace, history cursor, original topology and current admission topology. Run [one ordinary receipt](../decisions/633-choose-delivery.md) per copy. A receipt from another tab counts. Later arrivals wait. **Mark done** in the heading and **Done with this message** in another copy’s details each use a separate processing acknowledgement for one received copy.
 
 Before each write, recheck the session. If it expires between copies, stop and show the signed-out page. The receipts already recorded stand.
 
@@ -286,9 +286,17 @@ At 1366px, the inbox gives the list 350px and the conversation 730px. A team or 
 
 Use a 24px mark with 9px before the name. Place Find beside the available filter and give the tree 8px on each side. The workspace initial fits a 22px tile with 7px corners. The tree scrolls between the controls and the reader’s row, with Help at the far end of that row. Leave out a settled zero count.
 
-Use 24px for the list heading on a phone. Keep the conversation heading the full width of its pane with an 11px gap between items. Only the messages and the writing card have the 820px limit. An opened inbox message leads with its title, then sender and path below, with Mark done on the right. For a position use the quiet path and name, then the listening state and last heard time below, with information on the right. Omit unavailable activity. Give the details sheet up to 86% of the phone’s height. When the scope choice is available, place it beside the title on a wide screen and below it on a phone.
+Use 24px for the list heading on a phone. Keep the conversation heading the full width of its pane with an 11px gap between items. Only the messages and the writing card have the 820px limit. An opened inbox message leads with the sender’s name, the path below and Mark done on the right. For a position use the quiet path and name, then the listening state and last heard time below, with information on the right. Omit unavailable activity. Give the details sheet up to 86% of the phone’s height. When the scope choice is available, place it beside the title on a wide screen and below it on a phone.
 
-[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. [Part 2](../decisions/763-tree.md) adds Find, tree rows and the information link. A details panel follows separately. List choices and conversation layout follow.
+[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. [Part 2](../decisions/763-tree.md) adds Find, tree rows and the information link. A details panel follows separately. List choices follow.
+
+### Reading an exchange
+
+[Part 4](../decisions/763-conversation.md) uses [one layout](../../packages/web/src/design-system/conversation.tsx) in the inbox and tree. Choose the path under the name to widen a position conversation to the whole topology. The number beside Mark received belongs to the original receipt set. A live update keeps that action intact and refreshes Mark done separately.
+
+The sender, local time and any reference sit above an incoming bubble. A blue dot means New. The recipient, delivery status and time sit below an outgoing bubble. Open the three dots for Details. Consecutive messages from the same sender share an initial until the calendar day changes. Without script, times and day boundaries use UTC.
+
+Open a tree conversation at the newest end. Older opens the preceding page at the boundary. Back restores the reader’s place. Without script, use Jump to newest message. In the inbox, keep the chosen message in view even if a long reply follows it. Let a tall header scroll away so it cannot hide keyboard focus.
 
 ### Writing card
 
