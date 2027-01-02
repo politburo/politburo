@@ -170,7 +170,11 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                     />
                   </label>
                   <button type="submit">Filter</button>
-                  {filter && m.warning && <a href={m.clear}>Clear filters</a>}
+                  {filter && (
+                    <a data-filter-clear="" hidden={!m.warning} href={m.clear}>
+                      Clear filters
+                    </a>
+                  )}
                 </form>
               </details>
               <nav class="mail-segments" aria-label="Inbox views">

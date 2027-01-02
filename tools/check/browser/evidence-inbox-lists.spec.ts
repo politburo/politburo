@@ -22,6 +22,8 @@ test("choose an inbox list by keyboard without script and reopen older combined 
     "many",
     "many-selected",
     "empty",
+    "error",
+    "discovering",
   ]) {
     const response = await request.get(`/gallery/inbox/${state}`, { maxRedirects: 0 });
     const html = await response.text();
@@ -122,12 +124,22 @@ test("choose an inbox list by keyboard without script and reopen older combined 
           await still("many-selected");
         }
         if (width === 390) {
-          for (const state of ["empty", "done-empty", "partial", "filtered", "older"]) {
+          for (const state of ["empty", "done-empty", "partial", "filtered", "older", "discovering", "error"]) {
             await page.goto(`/${state}`);
             if (state === "older") {
               await expect(page.getByText("Older mail from both views")).toBeVisible();
               await expect(page.locator("[data-retry]")).not.toHaveAttribute("href", /segment=/);
               await expect(done).toHaveAttribute("href", /segment=done&workspace=shop&topology=orders$/);
+            }
+            if (state === "error" || state === "discovering") {
+              await expect(page.getByRole("link", { name: "Retry" })).toBeVisible();
+              if (state === "error") {
+                await expect(page.locator(".mail-empty")).toContainText("Couldn’t load mail");
+                await expect(page.locator(".mail-phone-count")).toBeHidden();
+              } else {
+                await expect(page.locator(".coverage")).toContainText("Some workspaces haven’t answered");
+                await expect(page.locator("[data-phone-badge]")).toHaveText("0 subtotal");
+              }
             }
             if (state === "partial") {
               await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");

@@ -42,6 +42,8 @@ export function watchPage(root, times) {
     coverage.querySelector("[data-retry]").hidden = !partial;
     const clear = coverage.querySelector("[data-clear]");
     if (clear) clear.hidden = partial;
+    const filterClear = root.querySelector("[data-filter-clear]");
+    if (filterClear) filterClear.hidden = !partial;
   }
   const bar = root.querySelector(".live-state");
   const status = bar.querySelector("#status");
