@@ -170,7 +170,21 @@ function notify(name: string, person = env.OWNER_PERSON_ID ?? "") {
 it("notifies a page that catches up while a send is still reading its body", async () => {
   const name = "pages-mid-send";
   const { sender } = await listener(name);
-  const { upgrade } = await session();
+  const { upgrade, directory } = await session();
+  await runDurableObjectAlarm(workspace(name));
+  const cookie = upgrade().headers.get("cookie") ?? "";
+  const opened = await exports.default.fetch(
+    new Request(`${origin}/workspaces?live=open&workspace=${name}`, { headers: { cookie } }),
+  );
+  expect(opened.status).toBe(200);
+  const initial = await opened.json<{
+    form: Record<string, string>;
+    refresh: string;
+    sockets: { workspace: string }[];
+    rows: unknown[];
+  }>();
+  expect(initial.sockets.map((socket) => socket.workspace)).toEqual([name]);
+  expect(initial.rows).toEqual([]);
   await runInDurableObject(workspace(name), async (instance) => {
     const caller = { kind: "person", id: env.OWNER_PERSON_ID ?? "" } as const;
     const messages: unknown[] = [];
@@ -213,6 +227,19 @@ it("notifies a page that catches up while a send is still reading its body", asy
     await expect.poll(() => messages).toEqual(["changed"]);
     page?.close();
   });
+  // A hint still names just one fresh read after both objects sleep.
+  await evictDurableObject(workspace(name));
+  await evictDurableObject(directory);
+  const refreshed = await exports.default.fetch(
+    new Request(origin + initial.refresh, {
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ ...initial.form, workspace: name }).toString(),
+    }),
+  );
+  expect(refreshed.status).toBe(200);
+  const updated = await refreshed.json<{ entries: { body: string }[] }>();
+  expect(updated.entries.map((mail) => mail.body)).toEqual(["after catch-up"]);
 }, 20000);
 
 it("exposes no Worker route and refuses a missing session, query or unused workspace", async () => {
@@ -473,4 +500,29 @@ it("reuses one expired slot after eviction without losing any live tab or hold",
   expect(held.socket.readyState).toBe(WebSocket.OPEN);
   held.socket.close();
   for (const tab of survivors) tab.socket.close();
+}, 20000);
+
+it("serves a checked page address at the web origin and keeps it separate from receive holds", async () => {
+  const name = "pages-public";
+  await apply(name);
+  const { upgrade } = await session();
+  const url = `${origin}/workspaces?live=socket&workspace=${name}`;
+  const subscribe = (source = origin) => exports.default.fetch(new Request(url, { headers: upgrade(source).headers }));
+  expect((await subscribe("https://other.invalid")).status).toBe(403);
+  const connected = await subscribe();
+  expect(connected.status).toBe(101);
+  const socket = connected.webSocket;
+  if (!socket) throw new Error("Missing page socket");
+  socket.accept();
+  const received = new Promise((resolve) =>
+    socket.addEventListener("message", (event) => resolve(event.data), { once: true }),
+  );
+  try {
+    await evictDurableObject(workspace(name));
+    await notify(name);
+    expect(await received).toBe("changed");
+    await runInDurableObject(workspace(name), async (instance) => expect(instance.holds.open()).toBe(0));
+  } finally {
+    socket.close();
+  }
 }, 20000);

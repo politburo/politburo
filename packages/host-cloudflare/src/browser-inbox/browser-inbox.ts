@@ -19,6 +19,7 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { conversationView, submitConversation } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
+import { pageScope, startPage, updatePage } from "./page-refresh.ts";
 import { type Attempt, submitReply, unavailableReply } from "./reply.ts";
 import type { InboxReports } from "./reports.ts";
 
@@ -149,6 +150,16 @@ async function choose(
 
 export async function serveInbox(request: Request, directory: Directory): Promise<Response> {
   const session = await directory.session();
+  const params = new URL(request.url).searchParams;
+  if (params.has("live")) {
+    if (!session) return refuse(401);
+    const scope = pageScope(params);
+    if (!scope) return refuse(400);
+    if (params.get("live") === "refresh" && request.method === "POST")
+      return updatePage(request, directory, session, scope);
+    if (params.get("live") === "open" && request.method === "GET") return render(params, directory, session);
+    return refuse(400);
+  }
   if (!session) return signedOut();
   if (request.method === "POST") return choose(request, { directory, session });
   if (request.method !== "GET") return refuse(405);
@@ -190,10 +201,15 @@ async function render(
   const { turns } = directory;
   const previous = turns.get(session.id)?.progress;
   const turn = { progress: previous };
-  turns.delete(session.id);
-  const oldest = turns.keys().next();
-  if (turns.size >= 64 && !oldest.done) turns.delete(oldest.value);
-  turns.set(session.id, turn);
+  // A tab opening a snapshot may reuse scheduling hints. It must not
+  // invalidate another tab's in-flight form response or replace its progress.
+  const opening = params.get("live") === "open";
+  if (!opening) {
+    turns.delete(session.id);
+    const oldest = turns.keys().next();
+    if (turns.size >= 64 && !oldest.done) turns.delete(oldest.value);
+    turns.set(session.id, turn);
+  }
   const { names: candidates, settled, owner } = await directory.candidates(session.person);
   const eligible = new Set(candidates.filter((name) => !scope.workspace || name === scope.workspace));
   const take = (names: readonly string[]) => names.filter((name) => eligible.delete(name));
@@ -223,6 +239,11 @@ async function render(
     },
   );
   const page = inbox.page();
+  if (opening) {
+    const response = await startPage(session, page.retry, page);
+    const current = await directory.session();
+    return current?.id === session.id && current.person === session.person ? response : refuse(401);
+  }
   const choices = new Map<PersonalMail, Choice>();
   for (const mail of page.entries) {
     if (mail.state === "returned") continue;

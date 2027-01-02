@@ -14,6 +14,7 @@ export { inboxPage, recoveryPage, reloadInboxPage } from "./inbox/inbox-route.ts
 export { collectPage, describePage, type PageKeys, replacePage } from "./inbox/page-keys.ts";
 export { historyValue, inboxPath, readHistory, readScope, type Scope } from "./inbox/query.ts";
 export { type InboxProgress, readInbox } from "./inbox/reader.ts";
+export { refreshWorkspace } from "./inbox/refresh-workspace.ts";
 export { passkeysPage } from "./passkeys/passkeys-route.tsx";
 export { signInPage } from "./sign-in/sign-in-route.tsx";
 export { landingPage } from "./welcome/welcome-route.tsx";
