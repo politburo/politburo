@@ -397,7 +397,11 @@ test("a full workspace signals capacity to an opted-in browser without a page sl
   // Keep the authenticated origin but stop the inbox's own subscriptions.
   await page.goto(`${origin}/empty-test-page`);
   const results = await page.evaluate(async (workspace) => {
-    const url = new URL(`/workspaces?live=socket&workspace=${workspace}`, location.href);
+    const response = await fetch(`/workspaces?live=open&workspace=${workspace}`);
+    const opening = await response.json();
+    if (opening.reportsCapacity !== true || opening.sockets.length !== 1) throw new Error("Missing advertised socket");
+    // Older scripts use the address from this response and omit the protocols.
+    const url = new URL(opening.sockets[0].address, location.href);
     url.protocol = "ws:";
     const held: WebSocket[] = [];
     for (let n = 0; n < 10; n++) {
@@ -407,6 +411,7 @@ test("a full workspace signals capacity to an opted-in browser without a page sl
         socket.onclose = () => reject(new Error(`Could not fill workspace at ${n}`));
       });
       if (n === 0 && socket.protocol !== "inbox-live") throw new Error("Missing live protocol");
+      if (n > 0 && socket.protocol) throw new Error("Unexpected protocol for legacy client");
       held.push(socket);
     }
     const attempts = [];

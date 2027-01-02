@@ -18,7 +18,7 @@ async function setup(page: Page, names = ["a"], shared = false) {
     posts: string[];
     frames: Map<string, WebSocketRoute>;
     mail: Map<string, string[]>;
-    reportsCapacity?: boolean;
+    reportsCapacity?: boolean | string;
     opens: number;
     signOut: boolean;
     wrongParent: boolean;
@@ -625,18 +625,42 @@ test("a full workspace waits five minutes across restarts without stopping the o
   expect(s.posts).toHaveLength(5);
 });
 
-test("an older opening response uses the original handshake", async ({ page }) => {
-  const s = await setup(page);
-  await page.addInitScript(() => {
-    const Ordinary = WebSocket;
-    Object.defineProperty(window, "WebSocket", {
-      value: function legacy(url: URL, protocols?: string[]) {
-        if (protocols) throw new Error("Older server cannot select a protocol");
-        return new Ordinary(url);
-      },
+for (const capability of [undefined, false, "true"])
+  test(`only explicit support offers protocols, legacy handshake for ${capability}`, async ({ page }) => {
+    const s = await setup(page);
+    if (capability !== undefined) s.reportsCapacity = capability;
+    await page.addInitScript(() => {
+      const Ordinary = WebSocket;
+      Object.defineProperty(window, "WebSocket", {
+        value: function legacy(url: URL, protocols?: string[]) {
+          if (protocols) throw new Error("Older server cannot select a protocol");
+          return new Ordinary(url);
+        },
+      });
     });
+    await page.goto(origin);
+    await expect(page.locator("#status")).toHaveText("Live");
+    expect(s.posts).toEqual(["a"]);
   });
+
+test("an older opening response cannot shorten a known capacity wait", async ({ page }) => {
+  const s = await setup(page);
+  s.reportsCapacity = true;
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await page.addInitScript(fillWorkspace, "/a");
   await page.goto(origin);
+  await expect(page.locator("#status")).toContainText("Workspace full");
+  delete s.reportsCapacity;
+  await visible(page, false);
+  await visible(page, true);
+  await expect.poll(() => s.opens).toBe(2);
+  await expect(page.locator("#status")).toContainText("Workspace full");
+  await page.clock.fastForward(299999);
+  expect(s.posts).toEqual([]);
+  expect(s.frames.size).toBe(0);
+  await page.clock.fastForward(1);
   await expect(page.locator("#status")).toHaveText("Live");
   expect(s.posts).toEqual(["a"]);
+  expect(s.opens).toBe(2);
 });
