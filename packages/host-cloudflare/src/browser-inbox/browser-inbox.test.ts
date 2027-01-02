@@ -83,6 +83,7 @@ function fixture(names = ["known", "private-name", "unchecked-name"], settled = 
       directory,
     );
   return {
+    directory,
     read,
     post,
     turns: directory.turns,
@@ -1048,9 +1049,13 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
   expect(filling).not.toContain("Older workspaces");
 });
 
-type Live = { form: Record<string, string>; refresh: string; sockets: { workspace: string; address: string }[] };
+type Live = {
+  form: { page: string; revision: number; csrf: string; snapshot: string; missing: string };
+  refresh: string;
+  sockets: { workspace: string; address: string }[];
+};
 function formOf(tab: Live, fields: Record<string, string> = {}) {
-  return new URLSearchParams({ ...tab.form, workspace: "known", ...fields });
+  return new URLSearchParams({ ...tab.form, revision: String(tab.form.revision), workspace: "known", ...fields });
 }
 it("keeps two tabs independent after silence and refreshes just the authorised contribution", async () => {
   const { read, post, inboxFor, refused, offline, turns } = fixture();
@@ -1132,4 +1137,57 @@ it("excludes unchecked navigation and preserves a form response already in progr
   const raw = await read(`?live=open&before=private-name:${"a".repeat(64)}:100:10`);
   expect(turns.get(viewer.id) === turn).toBe(true);
   expect(raw.includes("private-name")).toBe(false);
+});
+
+it("identifies the exact parent when two replies have the same revision", async () => {
+  const { read, post, inboxFor } = fixture(["known"], true);
+  const initial: Live = JSON.parse(await read("?live=open"));
+  async function refresh(tab: Live) {
+    const response = await post(formOf(tab), initial.refresh);
+    expect(response.status).toBe(200);
+    const child = await response.json<{ form: Live["form"]; parentProof: string }>();
+    expect(typeof child.parentProof === "string" && child.parentProof === tab.form.csrf).toBe(true);
+    return { ...initial, form: child.form };
+  }
+  const left = await refresh(initial);
+  inboxFor.mockResolvedValue({ ...answer, unread: 2 });
+  const right = await refresh(initial);
+  expect(left.form.revision).toBe(1);
+  expect(right.form.revision).toBe(1);
+  expect(left.form.csrf === right.form.csrf).toBe(false);
+  await refresh(left);
+  await refresh(right);
+});
+
+it("keeps the exact Older boundary and topology on successive targeted reads", async () => {
+  const { read, post, inboxFor, refused, offline } = fixture();
+  const before = { scope: entry.cursor.scope, at: checked(instant(43210)), sequence: 23 };
+  const initial: Live = JSON.parse(
+    await read(`?live=open&topology=original&before=known:${before.scope}:${before.at}:${before.sequence}`),
+  );
+  inboxFor.mockClear();
+  refused.mockClear();
+  offline.mockClear();
+  let tab = initial;
+  for (let i = 0; i < 2; i++) {
+    const response = await post(formOf(tab), initial.refresh);
+    expect(response.status).toBe(200);
+    tab = { ...initial, form: (await response.json<{ form: Live["form"] }>()).form };
+    expect(inboxFor).toHaveBeenNthCalledWith(i + 1, { caller: { kind: "person", id: "viewer" }, before, topology });
+  }
+  expect(inboxFor).toHaveBeenCalledTimes(2);
+  expect(refused).not.toHaveBeenCalled();
+  expect(offline).not.toHaveBeenCalled();
+});
+
+it("withholds the initial form and addresses when sign-out interrupts opening a tab", async () => {
+  const { session, inboxFor, directory } = fixture(["known"], true);
+  inboxFor.mockImplementationOnce(async () => {
+    session.mockResolvedValue(undefined);
+    return answer;
+  });
+  const result = await serveInbox(new Request(`${origin}/workspaces?live=open`), directory);
+  expect(inboxFor).toHaveBeenCalledTimes(1);
+  expect(result.status).toBe(401);
+  expect((await result.text()).length).toBe(0);
 });
