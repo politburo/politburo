@@ -7,13 +7,14 @@ import { Message, type MessageStoredPayload } from "../message/message.ts";
 import { readMessageBody } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { parseEvent } from "../model/model.ts";
+import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { admissionTopology } from "../role-bindings/role-holder.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
-import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
+import type { PositionKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 import type { MailboxHost } from "./mailbox.ts";
 import { type MailPosition, positionKeys } from "./position-keys.ts";
@@ -25,6 +26,8 @@ export type ConversationRead = {
   readonly workspace: string;
   readonly topology?: TopologyName;
   readonly position?: PositionId;
+  /** A team path belongs to exactly one topology. */
+  readonly team?: { readonly path: TeamPath; readonly descendants: boolean };
   readonly before?: ConversationCursor;
   readonly limit?: number;
 };
@@ -108,14 +111,39 @@ async function incomingRows(
   });
 }
 
-function matches(entry: Candidate, request: ConversationRead): boolean {
-  if (request.topology !== undefined && entry.topology !== request.topology) return false;
-  const position = request.position;
-  if (position === undefined) return true;
-  if (entry.direction === "incoming") return entry.sender.kind === "position" && entry.sender.position === position;
-  return entry.payload.deliveries.some(
-    ({ recipient }) => recipient.kind !== "person" && recipient.position === position,
-  );
+function peers(entry: Candidate): PositionId[] {
+  if (entry.direction === "incoming") return entry.sender.kind === "position" ? [entry.sender.position] : [];
+  return entry.payload.deliveries.flatMap(({ recipient }) => (recipient.kind === "person" ? [] : [recipient.position]));
+}
+
+// A position keeps its team for life. Seek the first event, including for
+// retired positions no longer in the list. Do not load contact or session
+// history for every candidate in a sparse page.
+function teamFilter(tx: StorageTransaction, topology: TopologyName, team: NonNullable<ConversationRead["team"]>) {
+  const known = new Map<string, boolean>();
+  return async (incoming: Incoming[], outgoing: Outgoing[]) => {
+    const missing = new Set<PositionId>();
+    for (const row of [...incoming, ...outgoing]) {
+      if (row.topology !== topology) continue;
+      for (const id of peers(row)) if (!known.has(id)) missing.add(id);
+    }
+    if (missing.size) {
+      const rows = await tx.query(
+        `SELECT ${EVENT_COLUMNS} FROM events WHERE stream_kind='position'
+         AND stream_id IN (SELECT value FROM json_each(?)) AND stream_version=1`,
+        [JSON.stringify([...missing])],
+      );
+      for (const row of rows) {
+        const event = parseEvent(Position, parseEventRow(row));
+        if (event.type !== "PositionCreated" || event.payload.topology !== topology)
+          throw new Error("Inconsistent conversation position");
+        const path = event.payload.team;
+        known.set(event.stream.id, path === team.path || (team.descendants && path.startsWith(`${team.path}/`)));
+      }
+      if (rows.length !== missing.size) throw new Error("Missing conversation position");
+    }
+    return (row: Candidate) => row.topology === topology && peers(row).some((id) => known.get(id));
+  };
 }
 
 async function display(
@@ -188,8 +216,18 @@ export async function readConversation(
   host: MailboxHost,
   request: ConversationRead,
 ): Promise<Result<Conversation, { readonly code: "mailbox_unknown" }>> {
-  const { caller, workspace, topology, position, before } = request;
-  const scope = await sha256Hex(JSON.stringify(["conversation", workspace, caller.id, topology, position]));
+  const { caller, workspace, topology, position, team, before } = request;
+  if (team && (!topology || position !== undefined)) return err({ code: "mailbox_unknown" });
+  const scope = await sha256Hex(
+    JSON.stringify([
+      "conversation",
+      workspace,
+      caller.id,
+      topology,
+      position,
+      ...(team ? [team.path, team.descendants] : []),
+    ]),
+  );
   const limit = Math.min(request.limit ?? MAX_PAGE, MAX_PAGE);
   return host.storage.transaction(async (tx) => {
     const admitted = await admissionTopology(tx, caller.id);
@@ -202,12 +240,17 @@ export async function readConversation(
       return err({ code: "mailbox_unknown" });
     const closed = await readWorkspaceClosed(tx);
     const keyFor = positionKeys(tx, caller.id);
+    const filter = team && topology ? teamFilter(tx, topology, team) : undefined;
+    const inScope = (row: Candidate) =>
+      (topology === undefined || row.topology === topology) &&
+      (position === undefined || peers(row).includes(position));
     const entries: ConversationEntry[] = [];
     let incoming = before?.incoming ?? Number.MAX_SAFE_INTEGER;
     let outgoing = before?.outgoing ?? Number.MAX_SAFE_INTEGER;
     for (let batch = 0; batch < MAX_BATCHES; batch++) {
       const received = await incomingRows(tx, { person: caller.id, through: incoming });
       const sent = await outgoingRows(tx, { person: caller.id, through: outgoing });
+      const matches = filter ? await filter(received, sent) : inScope;
       // Stop as soon as the next row on either side is unknown. Never
       // advance the other side past a row we have not examined.
       let i = 0;
@@ -220,7 +263,7 @@ export async function readConversation(
         if (!item) throw new Error("Missing conversation candidate");
         if (item.direction === "incoming") i++;
         else j++;
-        if (matches(item, request)) entries.push(await display(tx, item, keyFor));
+        if (matches(item)) entries.push(await display(tx, item, keyFor));
       }
       incoming = next(received, i);
       outgoing = next(sent, j);

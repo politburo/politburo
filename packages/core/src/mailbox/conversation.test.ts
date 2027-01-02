@@ -10,7 +10,7 @@ import {
 } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
-import { topologyName } from "../topology-document/topology-names.ts";
+import { parseTeamPath, topologyName } from "../topology-document/topology-names.ts";
 import type { ConversationRead } from "./conversation.ts";
 
 let world: HttpWorld;
@@ -615,4 +615,83 @@ it("expires two personal sends despite a rejected first hint and gives neither h
   await alarm();
   expect(attempts).toHaveLength(2);
   expect((await world.log()).filter((event) => event.type === "DeliveryReturned")).toHaveLength(2);
+});
+
+function selectedTeam(path: string, descendants = false) {
+  return { ...scope, topology: made(topologyName("build")), team: { path: made(parseTeamPath(path)), descendants } };
+}
+
+it("scopes both directions to a team, its children or the original position across replacement", async () => {
+  const { incoming, outgoing, lead, bind } = await team();
+  const document = {
+    topology: "build",
+    teams: {
+      app: { lead: { role: "lead" }, spare: { role: "worker" }, teams: { sub: { helper: { role: "worker" } } } },
+      apple: { outsider: { role: "worker" } },
+    },
+  };
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post("apply_topology", { topology: "build", commandId: "extend", baseVersion: 1, document }, owner),
+    ),
+  );
+  const child = applied.positions.find((p) => p.key === "app/sub/helper")?.id;
+  const other = applied.positions.find((p) => p.key === "apple/outsider")?.id;
+  if (!child || !other) throw new Error("Missing teams");
+  await incoming("one");
+  await outgoing("child", { kind: "position", position: child });
+  await outgoing("prefix", { kind: "position", position: other });
+  await bind("again");
+  await outgoing("two", { kind: "session", position: lead, generation: 2 });
+  const exact = selectedTeam("app");
+  const subtree = selectedTeam("app", true);
+  const entries = (await page(exact)).entries;
+  expect(entries).toMatchObject([
+    { body: "one", sender: { position: lead, generation: 1 } },
+    { body: "two", to: { position: lead, generation: 2 } },
+  ]);
+  expect((await page({ ...scope, position: made(positionId(lead)) })).entries).toEqual(entries);
+  expect((await page(subtree)).entries.map((e) => e.body)).toEqual(["one", "child", "two"]);
+  expect((await page(selectedTeam("app/sub"))).entries.map((e) => e.body)).toEqual(["child"]);
+  const { older } = await page({ ...subtree, limit: 1 });
+  if (!older) throw new Error("Missing team cursor");
+  for (const changed of [scope, exact, selectedTeam("apple", true)])
+    expect(await read({ ...changed, before: older })).toEqual(denied);
+  expect(await read({ ...scope, team: exact.team })).toEqual(denied);
+  expect(await read({ ...exact, position: made(positionId(lead)) })).toEqual(denied);
+});
+
+it("preserves both older boundaries through an empty page of nonmatching team sends", async () => {
+  const { incoming, outgoing } = await team();
+  await incoming("first");
+  await outgoing("second");
+  await incoming("third");
+  const document = {
+    topology: "build",
+    teams: { app: { lead: { role: "lead" }, spare: { role: "worker" } }, other: { peer: { role: "worker" } } },
+  };
+  const added = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post("apply_topology", { topology: "build", baseVersion: 1, commandId: "expand", document }, owner),
+    ),
+  );
+  const position = added.positions.find((p) => p.key === "other/peer")?.id;
+  if (!position) throw new Error("Missing peer");
+  await outgoing("other", { kind: "position", position });
+  await unrelated(499);
+  const request = selectedTeam("app");
+  const queries: string[] = [];
+  const first = await page(request, queries);
+  expect(first.entries).toEqual([]);
+  expect(queries.filter((q) => q.includes("type='MessageStored'"))).toHaveLength(5);
+  expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
+  if (!first.older) throw new Error("Missing sparse cursor");
+  let before = first.older;
+  for (const body of ["third", "second", "first"]) {
+    const older = await page({ ...request, limit: 1, before });
+    expect(older.entries.map((e) => e.body)).toEqual([body]);
+    if (body === "first") expect(older.older).toBeUndefined();
+    else if (older.older) before = older.older;
+    else throw new Error("Lost a complementary boundary");
+  }
 });
