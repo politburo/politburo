@@ -1,0 +1,133 @@
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
+
+test.use({ trace: "off", video: "off", screenshot: "off" });
+test("Write to one checked recipient and confirm a lost answer", async ({ browser, baseURL, request }, info) => {
+  test.setTimeout(180000);
+  if (!baseURL) throw new Error("No gallery");
+  const sources = new Map<string, string>();
+  const states = [
+    "before",
+    "write",
+    "numbered",
+    "closed",
+    "waiting",
+    "reference",
+    "refused",
+    "pending",
+    "retry",
+    "sent",
+    "vacant",
+    "inform",
+  ];
+  for (const example of states) {
+    const query = new URLSearchParams({
+      workspace: "shop",
+      with: "me",
+      topology: "publishing",
+      position: "proofreader",
+    });
+    if (example !== "before") query.set("compose", example);
+    if (example === "closed" || example === "waiting") query.set("closed", "1");
+    const response = await request.get(`/gallery/teams?${query}`, { maxRedirects: 0 });
+    const html = await response.text();
+    if (
+      response.status() !== 200 ||
+      response.headers()["set-cookie"] ||
+      !html.includes("Teams · shop") ||
+      /pb1\.|set-cookie:|\/sign-in|browser-test|authorization:|(?:csrf|command)" value="[^"]|name="token"/i.test(html)
+    )
+      throw new Error("Unexpected tree send example");
+    sources.set(example, html);
+  }
+  const staging = info.outputPath("staging");
+  mkdirSync(staging, { recursive: true });
+  const files: string[] = [];
+  for (const width of [390, 320, 1366])
+    for (const colorScheme of ["light", "dark"] as const) {
+      const viewport = { width, height: width === 1366 ? 768 : width === 320 ? 640 : 844 };
+      const record = colorScheme === "light" && width === 390;
+      const context = await browser.newContext({
+        viewport,
+        colorScheme,
+        ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
+      });
+      const page = await context.newPage();
+      const video = page.video();
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== baseURL || route.request().method() !== "GET") return route.abort();
+        if (width === 320 && url.pathname === "/gallery.css") {
+          const response = await route.fetch();
+          return route.fulfill({
+            response,
+            body: `${await response.text()}\n:root{--text-size:32px;--text-small:26px;--heading-1:34px;--heading-2:32px}`,
+          });
+        }
+        if (url.pathname.startsWith("/assets/") || url.pathname === "/gallery.css") return route.continue();
+
+        const body = url.pathname === "/workspaces/tree" && sources.get(url.searchParams.get("example") ?? "");
+        return body ? route.fulfill({ contentType: "text/html", body }) : route.abort();
+      });
+      async function still(name: string) {
+        await expect(page.locator("body")).toHaveCSS(
+          "font-size",
+          width === 320 ? "32px" : width === 390 ? "16px" : "15px",
+        );
+        await page.evaluate(() => document.fonts.ready);
+        await expect
+          .poll(() => page.locator("#position-detail").evaluate((n) => n.scrollWidth <= n.clientWidth + 1))
+          .toBe(true);
+        const file = `${name}-${width}-${colorScheme}.png`;
+        encodeReplyStill(await page.screenshot(), join(staging, file));
+        files.push(file);
+        if (record) await page.waitForTimeout(1700);
+      }
+      const composer = page.locator("[data-tree-send]");
+      const root = `${baseURL}/workspaces/tree?example=`;
+      async function show(name: string) {
+        await page.goto(root + name);
+        if (name === "before") await expect(composer).toHaveCount(0);
+        else await expect(composer).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        if (name !== "before" && name !== "write") await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
+        await still(name);
+      }
+      try {
+        await show("before");
+        await show("write");
+        const text = composer.locator("textarea");
+        await text.focus();
+        await page.keyboard.type("Please check the new cover.", { delay: record ? 65 : 0 });
+        await page.keyboard.press("Tab");
+        await expect(composer.getByRole("button", { name: "Send message" })).toBeFocused();
+        await still("filled");
+        for (const state of [
+          "pending",
+          "retry",
+          "sent",
+          "numbered",
+          "closed",
+          "waiting",
+          "reference",
+          "refused",
+          "vacant",
+          "inform",
+        ]) {
+          if (width === 1366 && !["sent", "numbered"].includes(state)) continue;
+          await show(state);
+        }
+      } finally {
+        await context.close();
+      }
+      if (record) {
+        if (!video) throw new Error("Missing journey");
+        await video.saveAs(info.outputPath("send.webm"));
+        encodeJourney(info.outputPath("send.webm"), staging, "send");
+      }
+    }
+  checkEvidence(staging, [...files, "send.webm", "send.gif"]);
+  renameSync(staging, info.outputPath("shown"));
+});
