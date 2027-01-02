@@ -101,7 +101,18 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
 
 // Each reply still gets its own palette. Keep the full viewport, focus
 // indicators and text size while leaving room for the complete recordings.
-export function encodeReplyStill(image: Buffer, path: string, colors: 32 | 128 = 128): void {
+export function encodeReplyStill(image: Buffer, path: string, liveTheme?: "light" | "dark"): void {
+  // Small indicators can disappear into the most common greys in a compact palette.
+  // Reserve --present, --warning, --accent and --link from stylesheet.css for Live.
+  const signals =
+    liveTheme === "light" ? ["16a35f", "bd3208", "2257e7", "1f4fd6"] : ["3fd08a", "ff9d7e", "3565ea", "93b2ff"];
+  // FFmpeg returns a 16x16 palette. Its second row is padding with only 12 generated colours.
+  const palette = liveTheme
+    ? [
+        "palettegen=max_colors=12:reserve_transparent=0",
+        ...signals.map((color, x) => `drawbox=x=${x}:y=1:w=1:h=1:color=0x${color}:t=fill`),
+      ].join(",")
+    : "palettegen=max_colors=128:reserve_transparent=0";
   execFileSync(
     "ffmpeg",
     [
@@ -110,7 +121,7 @@ export function encodeReplyStill(image: Buffer, path: string, colors: 32 | 128 =
       "-i",
       "pipe:0",
       "-filter_complex",
-      `split[a][b];[a]palettegen=max_colors=${colors}:reserve_transparent=0[p];[b][p]paletteuse=dither=none`,
+      `split[a][b];[a]${palette}[p];[b][p]paletteuse=dither=none`,
       "-pix_fmt",
       "pal8",
       "-compression_level",
