@@ -5,6 +5,7 @@ import {
   issuedEnrolmentCodeAnswer,
   issuedRoleInviteAnswer,
   listedPositionsAnswer,
+  receivedAnswer,
   reportedInAnswer,
   sentAnswer,
   topologyPlanAnswer,
@@ -152,9 +153,7 @@ it("keeps retirement by id when a later position reuses a name, and separates li
       await tx.exec("INSERT INTO workspace_closed(only,closed_at) VALUES (1,20000)", []);
     }),
   );
-  const replacement = { topology: "build", to: { kind: "session", position: "new-worker", generation: 2 } } as const;
-  const { tree } = await read("ada", 1_000_000, replacement);
-  expect(tree?.target).toBeUndefined();
+  const { tree } = await read("ada", 1_000_000);
   expect(tree).toMatchObject({
     closedAt: 20000,
     topologies: [
@@ -432,4 +431,41 @@ it("checks each action again after a downgrade and loss of one topology", async 
     const answer = await world.post("send", { ...choice, kind, commandId: kind, body: "reviewed" }, bea);
     expect(answer.body).toMatchObject({ error: { code: "send_not_authorised" } });
   }
+});
+
+it("still offers a checked send while closed and the session receives it after reopening", async () => {
+  await apply("build", { role: "worker" });
+  const position = (await read()).tree?.topologies[0]?.positions[0]?.id;
+  if (!position) throw new Error("Missing worker");
+  const holder = await bind(position, "waiting");
+  const selection = { topology: "build", to: { kind: "session", position, generation: 1 } } as const;
+  world.host.identity.ownDeployment("bea");
+  resultOf(await world.post("close_workspace", { commandId: "close" }, { ...bea, now: 20000 }));
+  const closed = await read("ada", 21000, selection);
+  const sent = sentAnswer.parse(
+    resultOf(
+      await world.post(
+        "send",
+        { ...selection, commandId: "while-closed", kind: "inform", body: "For reopening" },
+        { ...ada, now: 22000 },
+      ),
+    ),
+  );
+  expect((await world.log()).filter((event) => event.type === "MessageStored")).toHaveLength(1);
+  resultOf(await world.post("open_workspace", { commandId: "reopen" }, { ...bea, now: 30000 }));
+  const received = receivedAnswer.parse(
+    resultOf(
+      await world.post(
+        "receive",
+        { topology: "build", after: 0 },
+        {
+          authorization: `Bearer ${holder.token}`,
+          now: 31000,
+        },
+      ),
+    ),
+  );
+  expect(received.notices.map((notice) => notice.delivery)).toEqual(sent.deliveries);
+  expect(closed.tree?.closedAt).toBe(20000);
+  expect(closed.tree?.target).toEqual({ ...selection, actions: ["inform", "direct"] });
 });

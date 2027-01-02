@@ -41,6 +41,7 @@ export type TreeTopology = Pick<GroupDocument, "teams" | "roles"> & {
   }[];
   readonly positions: readonly TreePosition[];
 };
+/** A session never falls back to its position. Only an explicit position can wait for a later holder. */
 export type TreeSelection = {
   readonly topology: string;
   readonly to:
@@ -65,22 +66,17 @@ export function workspaceTree(
       RoleBindings.streamKind,
     ]);
     const topologies: TreeTopology[] = [];
-    let selected: { tree: TreeTopology; bindings: RoleBindings } | undefined;
+    let target: WorkspaceTree["target"];
     for (const row of streams) {
       const name = storedTopologyName.parse(row.stream_id);
       const { model } = await load(tx, RoleBindings, name);
       if (!model.mayManage(person)) continue;
       const tree = await readTopology(tx, name, now);
       topologies.push(tree);
-      if (selection?.topology === name) selected = { tree, bindings: model };
+      if (selection?.topology === name) target = await selectedTarget(tx, tree, model, person, selection.to);
     }
     if (!topologies.length) return undefined;
-    const closed = await readWorkspaceClosed(tx);
-    const target =
-      !closed && selected && selection
-        ? await selectedTarget(tx, selected.tree, selected.bindings, person, selection.to)
-        : undefined;
-    return { at: now, ...closed, topologies, ...(target ? { target } : {}) };
+    return { at: now, ...(await readWorkspaceClosed(tx)), topologies, ...(target ? { target } : {}) };
   });
 }
 
