@@ -14,7 +14,12 @@ export function treePath(workspace: string, position?: string): string {
 }
 
 export type TreeScope = Pick<ConversationRead, "position" | "team" | "topology">;
-export type TreeQuery = { selection: string | undefined; scope?: TreeScope; before?: ConversationCursor };
+export type TreeQuery = {
+  selection: string | undefined;
+  scope?: TreeScope;
+  address?: "position";
+  before?: ConversationCursor;
+};
 
 function threadParams(workspace: string, scope: TreeScope, before?: ConversationCursor) {
   const params = new URLSearchParams({ workspace, with: "me" });
@@ -50,6 +55,8 @@ export function readTreeQuery(params: URLSearchParams): TreeQuery | undefined {
   };
   const before = readHistory(params);
   const expected = threadParams(workspace, scope, before);
+  const numbered = position && !before && params.get("address") === "position";
+  if (numbered) expected.set("address", "position");
   if (params.size !== expected.size || !Array.from(expected).every(([k, v]) => params.get(k) === v)) return undefined;
-  return { selection, scope, ...(before ? { before } : {}) };
+  return { selection, scope, ...(numbered ? { address: "position" as const } : {}), ...(before ? { before } : {}) };
 }
