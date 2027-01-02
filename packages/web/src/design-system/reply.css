@@ -280,6 +280,7 @@ form.composer {
   font-weight: 600;
 }
 .composer .reply-discard {
+  scroll-margin-block: 8px;
   margin-right: auto;
   min-height: var(--write-target);
   padding: 4px 0;

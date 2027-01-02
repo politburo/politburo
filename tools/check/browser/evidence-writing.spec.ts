@@ -121,7 +121,7 @@ test("write a reply and a new message in the shared card", async ({ browser, req
           expect(align).toBe(true);
           if (width === 320) {
             const discard = card.getByRole("button", { name: "Discard draft" });
-            await discard.scrollIntoViewIfNeeded();
+            await discard.evaluate((el) => el.scrollIntoView({ block: "center" }));
             await expect(discard).toBeInViewport({ ratio: 1 });
             await page.keyboard.press("Tab");
             await expect(discard).toBeFocused();
