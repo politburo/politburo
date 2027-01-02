@@ -13,6 +13,7 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
     list: "inbox/filled",
     message: "inbox/selected",
     teams: "teams",
+    history: "teams?with=me&topology=publishing&position=proofreader",
     position: "teams?position=proofreader",
   };
   const pages = new Map<string, string>();
@@ -50,9 +51,11 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
         if (url.pathname === "/gallery.css" || url.pathname.startsWith("/assets/")) return route.continue();
         const name =
           url.pathname === "/workspaces/tree"
-            ? url.searchParams.has("position")
-              ? "position"
-              : "teams"
+            ? url.searchParams.get("with") === "me"
+              ? "history"
+              : url.searchParams.has("position")
+                ? "position"
+                : "teams"
             : url.pathname === "/workspaces"
               ? "list"
               : url.pathname.slice(1);
@@ -83,7 +86,7 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
         await expect(page.locator(".workspace-tree nav")).toBeVisible();
         await still("teams");
         await page.locator("#position-proofreader").click();
-        await expect(page.locator("#position-detail")).toBeVisible();
+        await expect(page.locator(".tree-history")).toBeVisible();
         await still("position");
         await page.goBack();
         await expect(page.locator("#position-proofreader")).toBeFocused();
