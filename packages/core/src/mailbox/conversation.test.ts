@@ -68,7 +68,7 @@ async function team(topology = "build") {
   return { incoming, outgoing, lead, spare, bind, session };
 }
 
-function read(request: ConversationRead = scope, queries: string[] = []) {
+function read(request: ConversationRead = scope, queries: string[] = [], plans?: string[]) {
   // Workspace admission already reads bindings. Count the additional reads for displayed mail.
   let displaying = false;
   return world.core((core, host) =>
@@ -81,7 +81,16 @@ function read(request: ConversationRead = scope, queries: string[] = []) {
                 exec: async () => {
                   throw new Error("Conversation wrote storage");
                 },
-                query: (sql, params) => {
+                query: async (sql, params) => {
+                  if (
+                    plans &&
+                    (sql.includes("FROM inbox i ") ||
+                      sql.includes("type='MessageStored'") ||
+                      sql.includes("stream_id IN"))
+                  ) {
+                    for (const row of await tx.query(`EXPLAIN QUERY PLAN ${sql}`, params))
+                      plans.push(String(row.detail));
+                  }
                   if (sql.includes("FROM message_bodies")) displaying = true;
                   queries.push(
                     params[0] === "position" ||
@@ -184,6 +193,7 @@ it("shows the viewer’s copy alone and one send with its recorded deliveries ac
     host.storage.transaction((tx) => core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now })),
   );
   expect(await page()).toEqual(answer);
+  expect(await page(selectedTeam("app"))).toEqual(answer);
   expect((await page({ ...scope, position: made(positionId(spare)) })).entries).toMatchObject([{ body: "both" }]);
   expect((await page({ ...scope, caller: { kind: "person", id: "owner" } })).entries).toEqual([]);
 });
@@ -258,6 +268,7 @@ it("names the exact session recipients of a group send", async () => {
     },
   ]);
   expect(queries.filter((q) => q === "position stream")).toHaveLength(2);
+  expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["group"]);
 });
 
 it("retains the sending topology and position address after retirement and a role change", async () => {
@@ -325,6 +336,7 @@ it("retains the sending topology and position address after retirement and a rol
     host.storage.transaction((tx) => core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now })),
   );
   expect(await page(request)).toEqual(answer);
+  expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["sent", "new"]);
 });
 
 it("keeps a buffered match and scopes both Older boundaries at equal times", async () => {
@@ -694,4 +706,70 @@ it("preserves both older boundaries through an empty page of nonmatching team se
     else if (older.older) before = older.older;
     else throw new Error("Lost a complementary boundary");
   }
+});
+
+it("seeks both personal sides and the creation event, excluding inspected and other people's mail", async () => {
+  const { incoming, outgoing, session, spare } = await team();
+  await incoming("received");
+  await outgoing("mine");
+  const to = { kind: "position", position: spare };
+  for (const [id, caller] of [
+    ["owned", owner],
+    ["between", session],
+  ] as const) {
+    resultOf(await world.post("send", { commandId: id, topology: "build", to, kind: "inform", body: id }, caller));
+  }
+  const plans: string[] = [];
+  const result = await read(selectedTeam("app"), [], plans);
+  expect(result.ok && result.value.entries.map((e) => e.body)).toEqual(["received", "mine"]);
+  expect(plans).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/SEARCH i USING INDEX inbox_by_mailbox/),
+      expect.stringMatching(/SEARCH events USING INDEX person_sent/),
+      expect.stringMatching(/SEARCH events USING INDEX .*stream_kind=.*stream_id=.*stream_version=/),
+    ]),
+  );
+  expect(plans.join(" ")).not.toMatch(/SCAN (events|i)\b|TEMP B-TREE/);
+});
+
+it("rolls the personal send index and copies back together, then shows one committed retry", async () => {
+  const { lead } = await team();
+  const failed = new Error("before commit");
+  const send = (abort: boolean) =>
+    world.core((core, host, context) => {
+      const storage: Storage = {
+        transaction: (work) =>
+          host.storage.transaction(async (tx) => {
+            const answer = await work(tx);
+            if (abort) {
+              expect(await tx.query("SELECT sequence FROM events WHERE type='MessageStored'", [])).toHaveLength(1);
+              expect(await tx.query("SELECT sequence FROM inbox", [])).toHaveLength(1);
+              throw failed;
+            }
+            return answer;
+          }),
+      };
+      return core.sendMessage(
+        { ...host, storage },
+        {
+          context,
+          command: {
+            commandId: command("retry"),
+            topology: made(topologyName("build")),
+            sender: { kind: "person", person: "viewer" },
+            to: { kind: "position", position: made(positionId(lead)) },
+            kind: "inform",
+            body: "once",
+            readsSessions: true,
+          },
+        },
+      );
+    });
+  const before = await world.log();
+  await expect(send(true)).rejects.toBe(failed);
+  expect(await world.log()).toEqual(before);
+  expect((await page(selectedTeam("app"))).entries).toEqual([]);
+  expect((await send(false)).ok).toBe(true);
+  expect((await send(false)).ok).toBe(true);
+  expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["once"]);
 });

@@ -970,7 +970,10 @@ it("bounds personal conversation reads across a sparse team history", async () =
   const workspace = "conversation-cost";
   const stub = env.WORKSPACE.getByName(workspace);
   const post = poster(workspace);
-  const document = { topology: "build", teams: { app: { desk: { role: "lead" } }, other: { desk: { role: "lead" } } } };
+  const document = {
+    topology: "build",
+    teams: { app: { desk: { role: "lead" } }, other: { desk: { role: "lead" }, peer: { role: "worker", count: 39 } } },
+  };
   const { positions } = appliedTopologyAnswer.parse(
     resultOf(
       await post(AS_OWNER, "apply_topology", {
@@ -1054,9 +1057,36 @@ it("bounds personal conversation reads across a sparse team history", async () =
       expect(filtered.entries).toEqual([]);
       expect(filtered.older).toBeDefined();
       expect(one.older).toBeDefined();
+      if (size === 500) {
+        if (!filtered.older) throw new Error("Missing boundary");
+        const second = await measure("incoming", { ...team, before: filtered.older });
+        expect(second.entries).toEqual([]);
+        if (!second.older) throw new Error("Lost the original exchanges");
+        const last = await measure("original", { ...team, before: second.older });
+        expect(last.entries.map((e) => e.body)).toEqual(["in-app", "out-app"]);
+        expect(last.older).toBeUndefined();
+      }
     } else expect(filtered.entries.map((e) => e.body)).toEqual(["in-app", "out-app"]);
   }
+  const peers = positions.filter((p) => p.key.startsWith("other/peer-"));
+  expect(peers).toHaveLength(39);
+  for (const peer of peers)
+    resultOf(
+      await post(AS_OWNER, "send", {
+        commandId: peer.id,
+        topology: "build",
+        to: { kind: "position", position: peer.id },
+        kind: "inform",
+        body: "Another desk",
+      }),
+    );
+  const wide = await measure("distinct", team);
+  expect(wide.entries).toEqual([]);
+  expect(wide.older).toBeDefined();
   expect(costs).toEqual({
+    distinct: [14, 2125, 0],
+    incoming: [14, 1521, 0],
+    original: [12, 30, 0],
     "all-0": [15, 32, 0],
     "topology-0": [15, 32, 0],
     "team-0": [12, 30, 0],
