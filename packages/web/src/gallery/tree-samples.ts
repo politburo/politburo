@@ -21,6 +21,7 @@ const document = checked(
         proofreader: { role: "worker" },
         teams: { printing: { press: { role: "worker" }, cover: { role: "worker" } } },
       },
+      studio: { [`production-${"layout".repeat(8)}-desk`]: { role: "worker", count: 40 } },
       review: { editors: { role: "worker", up_to: 3 }, readers: { role: "worker", up_to: 5 } },
     },
   }),
@@ -29,7 +30,7 @@ const [editors, readers] = document.groups ?? [];
 if (!editors || !readers) throw new Error("Missing example groups");
 const positions: TreePosition[] = document.positions.map((p) => ({
   ...p,
-  id: checked(positionId(p.name)),
+  id: checked(positionId(p.team === "studio" ? `desk-${p.key.split("-").at(-1)}` : p.name)),
   state: "bound",
   generation: 1,
   present: p.name !== "proofreader",
