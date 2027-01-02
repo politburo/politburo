@@ -73,7 +73,7 @@ async function setup(page: Page, names = ["a"], shared = false) {
       const entries = state.denied ? [] : deliveries(workspace).map((row) => ({ ...row, body: row.delivery }));
       const wait = state.wait;
       state.wait = undefined;
-      if (wait) await wait;
+      if (wait !== undefined) await wait;
       if (state.signOut) return route.fulfill({ status: 401 });
       return route.fulfill({
         json: {
