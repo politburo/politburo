@@ -11,7 +11,7 @@ When you learn something non-obvious while working here (a trap, a subtle contra
 The server is TypeScript, split into two parts. The CLI and the web view are TypeScript as well and share types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare`, `@politburo/cli` and `@politburo/web`.
 
 - **Core** (`@politburo/core`). Every domain rule: grants, mailboxes, acks, topology plan and apply. It knows nothing about the platform it runs on.
-- **Host** (`@politburo/host-cloudflare`). Supplies the core with nine things: storage, wake, notify, page hints, identity, secrets, a runner, a way to tell people and the providers that wake a position. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
+- **Host** (`@politburo/host-cloudflare`). Supplies the core with eleven things: storage, wake, notify, page hints, notification overrides, push notices, identity, secrets, a runner, a way to tell people and the providers that wake a position. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
 - **CLI** (`@politburo/cli`). A client of the HTTP boundary, run from source; [packages/cli/AGENTS.md](packages/cli/AGENTS.md#layout) has its folders, its dispatch and how a test runs a command.
 - **Web** (`@politburo/web`). The web view, rendered on the server with Hono's JSX and mounted by a host; [packages/web/AGENTS.md](packages/web/AGENTS.md) has its layers.
 

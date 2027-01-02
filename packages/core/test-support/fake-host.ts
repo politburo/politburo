@@ -1,5 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Host } from "../src/host/host.ts";
+import { unavailableNotificationOverrides } from "../src/notification-overrides/notification-overrides.ts";
+import { silentPushNotices } from "../src/push-notices/push-notices.ts";
 import { err } from "../src/result/result.ts";
 import {
   refuseTransactionControl,
@@ -18,7 +20,7 @@ import { FakeTellPeople } from "./fake-tell-people.ts";
 import { FakeWake } from "./fake-wake.ts";
 
 /** A whole fake host, each part with its fake's own type, so a test can set it up and read what it recorded. */
-export type FakeHost = Host & {
+export type FakeHost = Required<Host> & {
   readonly storage: FakeHostStorage;
   readonly wake: FakeWake;
   readonly notify: FakeNotify;
@@ -50,6 +52,8 @@ export function fakeHostParts(): FakeHostParts {
     wake: new FakeWake(),
     notify: new FakeNotify(),
     pageHints: new FakePageHints(),
+    notificationOverrides: unavailableNotificationOverrides,
+    pushNotices: silentPushNotices,
     tellPeople: new FakeTellPeople(),
     identity: new FakeIdentity(),
     secrets: new FakeSecrets(),
