@@ -196,7 +196,9 @@ export function presentTree(view: TreeView): TreeModel {
     inbox: inboxPath({ workspace, before: new Map() }),
     back: conversation ? `${treePath(workspace)}#${anchor}` : treePath(workspace),
     refresh:
-      conversation && view.scope ? withMePath(workspace, view.scope, view.before) : treePath(workspace, selected?.id),
+      conversation && view.scope
+        ? withMePath(workspace, view.scope, view.before) + (view.address ? "&address=position" : "")
+        : treePath(workspace, selected?.id),
     missing:
       selection && !selected
         ? "Position no longer available"
