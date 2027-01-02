@@ -37,6 +37,8 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         baseURL,
         viewport,
         colorScheme,
+        // Check both zones at double text size without changing the recorded examples.
+        ...(record ? {} : { timezoneId: colorScheme === "dark" ? "UTC" : "America/Los_Angeles" }),
         serviceWorkers: "block",
         ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
       });
@@ -179,7 +181,20 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await newer.click();
         await expect(page.locator(".mail-detail")).toContainText("The cover is ready");
         await expect(draft).toHaveValue("Please use matte paper.");
-        await expect(page.locator(".mail-detail time").last()).not.toHaveText(/ UTC$/);
+        const latest = page.locator(".mail-detail time").last();
+        const local = await latest.evaluate((node) => {
+          if (!(node instanceof HTMLTimeElement)) throw new Error("Missing message time");
+          return new Intl.DateTimeFormat(undefined, {
+            year: "numeric",
+            month: "long",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            timeZoneName: "short",
+          }).format(new Date(node.dateTime));
+        });
+        await expect(latest).toHaveText(local);
         await page.locator(".mail-detail").evaluate((el) => {
           el.scrollTop = el.scrollHeight;
         });
