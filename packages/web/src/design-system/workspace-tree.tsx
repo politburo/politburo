@@ -345,7 +345,13 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
           )}
         </div>
         {row && (
-          <a class="tree-thread thread-info" href={row.href} aria-label="Position details" title="Position details">
+          <a
+            class="tree-thread thread-info"
+            data-position-info=""
+            href={row.href}
+            aria-label="Position details"
+            title="Position details"
+          >
             ⓘ
           </a>
         )}
@@ -376,9 +382,13 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
           </a>
         )}
         {t.messages.map((mail, i) => (
-          <Exchange key={mail.id} previous={t.messages[i - 1]} item={{ mail, current: false }} />
+          <Exchange
+            newest={i === t.messages.length - 1}
+            key={mail.id}
+            previous={t.messages[i - 1]}
+            item={{ mail, current: false }}
+          />
         ))}
-        <div id="newest-copy" />
       </div>
       {t.send && row && <Composer send={t.send} row={row} />}
     </div>

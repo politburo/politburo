@@ -631,6 +631,29 @@ test("With me opens at the chosen message below a long exchange", async ({ page 
   await expect(chosen.locator(".mail-address")).not.toContainText("generation");
 });
 
+test("opening a long later reply leaves the chosen article visible below the header", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/gallery/inbox/thread-wide", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replaceAll("The print run starts at noon.", "later ".repeat(450));
+    await route.fulfill({ response, body });
+  });
+  await page.goto("/gallery/inbox/thread-wide");
+  const selected = page.locator("#message");
+  await expect(page.locator(".thread-item").last()).toContainText("later later");
+  await expect(selected).toBeFocused();
+  await expect
+    .poll(() =>
+      selected.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const bar = document.querySelector(".thread-bar")?.getBoundingClientRect();
+        const editor = document.querySelector(".composer")?.getBoundingClientRect();
+        return box.top >= Math.max(0, bar?.bottom ?? 0) && box.bottom <= (editor?.top ?? innerHeight);
+      }),
+    )
+    .toBe(true);
+});
+
 test.describe("delayed inbox frame", () => {
   test.beforeEach(async ({ page }) => {
     await page.clock.install({ time: new Date("2026-12-01T12:00:00Z") });

@@ -73,10 +73,12 @@ export function ThreadFace({
 export function Exchange({
   item,
   previous,
+  newest,
   path = "",
   position = "",
 }: {
   readonly item: ThreadItem;
+  readonly newest?: boolean;
   readonly previous?: MailProps | undefined;
   readonly path?: string;
   readonly position?: string;
@@ -92,7 +94,11 @@ export function Exchange({
     ) : undefined;
   const retry = item.retry && <Action path={path} choice={item.retry} label="Try again" context={context} />;
   return (
-    <div class="thread-item" id={item.current ? "selected-copy" : undefined} data-same={same ? "yes" : undefined}>
+    <div
+      class="thread-item"
+      id={item.current ? "selected-copy" : newest ? "newest-copy" : undefined}
+      data-same={same ? "yes" : undefined}
+    >
       {day && (
         <div class="thread-day" hidden={!starts} data-instant={mail.time}>
           {day} UTC

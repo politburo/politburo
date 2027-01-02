@@ -110,6 +110,15 @@ if (historyPane) {
 const openThread = document.querySelector(".inbox .mail-detail:has(.thread #message)");
 if (openThread && !location.hash && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
   requestAnimationFrame(() => {
-    if (!hasFocusChoice() && !openThread.querySelector("[data-focus]")) openThread.scrollTop = openThread.scrollHeight;
+    if (hasFocusChoice() || openThread.querySelector("[data-focus]")) return;
+    const chosen = openThread.querySelector("#message");
+    if (!chosen) return;
+    // Approach the foot only as far as the chosen article can stay visible.
+    // The browser clamps scrollTop at the end of a short exchange.
+    const top = chosen.getBoundingClientRect().top - openThread.getBoundingClientRect().top;
+    const header = openThread.hasAttribute("data-held-header")
+      ? openThread.querySelector(".thread-bar").offsetHeight
+      : 0;
+    openThread.scrollTop += top - header - 8;
   });
 }
