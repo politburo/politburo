@@ -56,6 +56,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       let arrival = false;
       let scrolled = false;
       let arrived = false;
+      let reopening: Promise<void> | undefined;
       let failure = false;
       let revoked = false;
       let held: Promise<void> | undefined;
@@ -77,6 +78,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (url.pathname.startsWith("/assets/") || url.pathname === "/gallery.css") return route.continue();
         if (url.pathname !== "/workspaces") return route.abort();
         const action = url.searchParams.get("live");
+        if (action === "open") await reopening;
         if (action === "open" && oversized) return route.fulfill({ status: 409 });
         if (action === "open")
           return route.fulfill({
@@ -201,6 +203,28 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await expect(status).toHaveText("Live");
         expect(await place()).toEqual(anchor);
         await still("reconnected");
+        const reconnect = Promise.withResolvers<void>();
+        reopening = reconnect.promise;
+        await socket?.close();
+        try {
+          await expect(retry).toBeVisible();
+          await list.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          const end = await place();
+          expect(end.id).toBeTruthy();
+          const finalRow = list.locator(".mail-row").last();
+          await expect(finalRow).toBeInViewport({ ratio: 0.99 });
+          reconnect.resolve();
+          await expect(status).toHaveText("Live");
+          expect(await place()).toEqual(end);
+          await expect(finalRow).toBeInViewport({ ratio: 0.99 });
+        } finally {
+          reconnect.resolve();
+        }
+        await list.evaluate((el) => {
+          el.scrollTop = 500;
+        });
         await page.evaluate(fillWorkspace, "/example");
         await page.evaluate(() => {
           window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
@@ -209,6 +233,10 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await expect(status).toContainText("Workspace full");
         await retry.focus();
         expect(await place()).toEqual(anchor);
+        const textBox = await status.boundingBox();
+        const action = await retry.boundingBox();
+        if (!textBox || !action) throw new Error("Missing capacity notice");
+        expect(action.x).toBeGreaterThanOrEqual(textBox.x + textBox.width);
         await still("full");
         await page.evaluate(() => document.dispatchEvent(new Event("available")));
         await page.keyboard.press("Enter");
@@ -239,6 +267,11 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           });
         await leave();
         await expect(draft).toBeHidden();
+        const strip = page.locator(".live-state");
+        await expect(status).toContainText("Checking inbox");
+        await expect(strip).toHaveCSS("clip-path", "none");
+        await expect(status).toBeInViewport();
+        expect((await strip.boundingBox())?.y).toBe(0);
         await still("suspended");
         const release = Promise.withResolvers<void>();
         held = release.promise;
@@ -306,6 +339,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         });
         const fallback = page.getByRole("link", { name: "Reload inbox" });
         await expect(fallback).toBeVisible();
+        expect((await strip.boundingBox())?.y).toBe(0);
         await fallback.focus();
         await still("fallback");
       } finally {

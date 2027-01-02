@@ -22,6 +22,9 @@ export function watchPage(root, times) {
   const navigation = root.querySelector(".frame-navigation");
   const badge = root.querySelector(".frame-count");
   function showCount(unread, partial, checking = false) {
+    // The shorter checking label must not clamp the scroll position
+    // before the new count arrives, especially at larger text sizes.
+    coverage.style.minHeight = checking && list.scrollTop > 0 ? `${coverage.getBoundingClientRect().height}px` : "";
     const count = formatUnread(unread, partial);
     badge.hidden = !count.badge;
     badge.textContent = count.badge;
@@ -64,6 +67,7 @@ export function watchPage(root, times) {
     newer.hidden = !pendingDetail;
   };
   function message(text, again, quiet = false) {
+    const scroll = list.scrollTop;
     bar.toggleAttribute("data-quiet", quiet);
     if (status.textContent !== text) status.textContent = text;
     const freshness = root.querySelector("[data-freshness]");
@@ -73,9 +77,19 @@ export function watchPage(root, times) {
     const refresh = coverage.querySelector("[data-retry]");
     if (refresh) refresh.textContent = again ? "Refresh" : "Retry";
     retry.onclick = again ?? null;
+    // When the notice shrinks, the taller list can clamp the old scroll
+    // position. Keep only the space needed to hold the last rows still.
+    list.style.paddingBottom = "";
+    const missing = scroll - list.scrollTop;
+    if (missing > 0) {
+      // Leave a pixel for fractional row heights when text wraps.
+      list.style.paddingBottom = `${missing + 1}px`;
+      list.scrollTop = scroll;
+    }
   }
   function clear() {
     pendingDetail = undefined;
+    panes.hidden = true;
     panes.replaceChildren();
     document.title = "Inbox";
     newer.hidden = true;

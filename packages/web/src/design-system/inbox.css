@@ -502,9 +502,17 @@
   background: var(--well);
   color: var(--text-quiet);
 }
+.live-state > span {
+  flex: 1 1 7em;
+  overflow-wrap: anywhere;
+}
+.live-state:has(+ .mail-panes[hidden]) {
+  grid-row: 1;
+  align-self: start;
+}
 /* The live region stays in the accessibility tree. New messages may
    become available independently of the connection status. */
-.live-state[data-quiet]:not(:has(button:not([hidden]))) {
+.live-state[data-quiet]:has(+ .mail-panes:not([hidden])):not(:has(button:not([hidden]))) {
   position: absolute;
   inset: 0 auto auto 0;
   width: 1px;
