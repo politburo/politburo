@@ -17,14 +17,38 @@ export type InboxPage = {
   readonly answers: ReadonlyMap<string, Contribution>;
 };
 
-export function newest(
-  a: Pick<PersonalMail, "workspace" | "cursor">,
-  b: Pick<PersonalMail, "workspace" | "cursor">,
-): number {
-  return (
-    b.cursor.at - a.cursor.at ||
-    (a.workspace === b.workspace ? b.cursor.sequence - a.cursor.sequence : a.workspace < b.workspace ? -1 : 1)
-  );
+type Head = Pick<PersonalMail, "workspace" | "cursor">;
+export type Source<T> = { rows: readonly T[]; truncated: boolean; unseenBefore?: number };
+
+// Compare only heads. A later row may carry a later time if the clock
+// stepped back. An exhausted partial source has an unknown next head.
+export function mergeHeads<T extends Head>(sources: readonly Source<T>[], limit: number): T[] {
+  const streams = sources.map((source) => ({ ...source, index: 0 }));
+  const result: T[] = [];
+  while (result.length < limit) {
+    let floor = -Infinity;
+    let best: (typeof streams)[number] | undefined;
+    let head: T | undefined;
+    for (const stream of streams) {
+      const row = stream.rows[stream.index];
+      if (!row) {
+        if (stream.truncated) floor = Math.max(floor, stream.unseenBefore ?? Infinity);
+        continue;
+      }
+      if (
+        !head ||
+        row.cursor.at > head.cursor.at ||
+        (row.cursor.at === head.cursor.at && row.workspace < head.workspace)
+      ) {
+        best = stream;
+        head = row;
+      }
+    }
+    if (!best || !head || head.cursor.at < floor) break;
+    result.push(head);
+    best.index++;
+  }
+  return result;
 }
 
 type Discovery = {
@@ -108,23 +132,27 @@ function merge(answers: ReadonlyMap<string, Contribution>, before: Boundaries) {
   const older = new Map(before);
   let unread = 0,
     more = false;
-  const rows: PersonalMail[] = [];
+  const sources: Source<PersonalMail>[] = [];
+  let total = 0;
   for (const answer of answers.values()) {
     unread += answer.unread;
     more ||= answer.more;
+    const rows: PersonalMail[] = [];
     const seen = new Set<string>();
     for (const entry of answer.entries) {
       if (!seen.has(entry.delivery)) rows.push(entry);
       seen.add(entry.delivery);
     }
+    sources.push({ rows, truncated: answer.more });
+    total += rows.length;
   }
-  const entries = rows.sort(newest).slice(0, 50);
+  const entries = mergeHeads(sources, 50);
   for (const entry of entries) older.set(entry.workspace, entry.cursor);
   return {
     entries,
     unread,
     older,
-    more: more || rows.length > entries.length,
+    more: more || total > entries.length,
     admitted: [...answers.keys()].sort(),
     answers,
   };

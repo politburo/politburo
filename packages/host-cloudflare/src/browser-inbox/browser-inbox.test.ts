@@ -841,7 +841,7 @@ it("binds confirmation to person, session, source and page and forgets evicted r
 
 it("keeps both eligible workspaces and both Older cursors for a topology alone", async () => {
   const { read, post, inboxFor, refused, sendReply } = fixture(["known", "private-name"]);
-  inboxFor.mockResolvedValue(withThread());
+  inboxFor.mockResolvedValue({ ...withThread(), more: false });
   refused.mockResolvedValue({
     ...answer,
     entries: [{ ...entry, workspace: "private-name", body: "Also in this topology" }],

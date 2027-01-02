@@ -11,7 +11,9 @@ import {
   sentAnswer,
 } from "../http-operations/http-operations.ts";
 import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Storage } from "../storage/storage.ts";
+import { instant } from "../time/time.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import { closeWorkspace } from "../workspace-closing/workspace-closing-handlers.ts";
 import type { PersonalInboxRead } from "./personal-inbox.ts";
@@ -67,10 +69,12 @@ async function team(topology = "build") {
 async function bind(commandId = "add", topology = "build") {
   resultOf(await world.post("bind_role", { ...role, topology, commandId }, owner));
 }
-function read(request: PersonalInboxRead = scope, queries: string[] = []) {
-  return world.core((core, host) => core.readPersonalInbox({ storage: observed(host.storage, queries) }, request));
+function read(request: PersonalInboxRead = scope, queries: string[] = [], plans?: string[]) {
+  return world.core((core, host) =>
+    core.readPersonalInbox({ storage: observed(host.storage, queries, plans) }, request),
+  );
 }
-function observed(source: Storage, queries: string[]): Storage {
+function observed(source: Storage, queries: string[], plans?: string[]): Storage {
   return {
     transaction: (work) =>
       source.transaction((tx) =>
@@ -78,7 +82,10 @@ function observed(source: Storage, queries: string[]): Storage {
           exec: async () => {
             throw new Error("Inbox read wrote storage");
           },
-          query: (sql, params) => {
+          query: async (sql, params) => {
+            if (plans && (sql.includes("SELECT i.*") || sql.includes("SELECT r.*"))) {
+              for (const row of await tx.query(`EXPLAIN QUERY PLAN ${sql}`, params)) plans.push(String(row.detail));
+            }
             queries.push(params[0] === "position" || params[0] === "topology" ? `${params[0]} stream` : sql);
             return tx.query(sql, params);
           },
@@ -353,7 +360,7 @@ describe("a person's inbox without handover", () => {
   it("merges a person's own returns without counting them as New", async () => {
     const { send, spare } = await team();
     await bind();
-    await send("incoming");
+    await send("incoming", 11000);
     const from = { person: "test-viewer" };
     const sent = sentAnswer.parse(
       resultOf(
@@ -508,18 +515,53 @@ describe("a person's inbox without handover", () => {
       entries: [{ body: "arrival" }, { body: "latest" }, { body: "old" }],
     });
   });
-  it("orders by time before limiting and stops on a full final page", async () => {
+  it("accepts an Older cursor from the time-ordered inbox when time and sequence agree", async () => {
+    const { send } = await team();
+    await bind();
+    await send("first", 10000);
+    await send("second", 11000);
+    const latest = (await world.log()).filter((event) => event.type === "DeliveryCreated").at(-1);
+    if (!latest) throw new Error("Missing delivery");
+    const before = {
+      scope: await sha256Hex('["personal","one","viewer",null]'),
+      at: made(instant(11000)),
+      sequence: latest.sequence,
+    };
+    expect(await page({ ...scope, before })).toMatchObject({
+      more: false,
+      unread: 2,
+      entries: [{ body: "first" }],
+    });
+  });
+
+  it("pages through a clock rollback in log order and stops on a full final page", async () => {
     const { send } = await team();
     await bind();
     for (const time of [6, 5, 1, 2, 3, 4]) await send(`mail-${time}`, 10000 + time);
     let current = await page({ ...scope, limit: 1 });
-    for (const time of [6, 5, 4, 3, 2, 1]) {
-      expect(current).toMatchObject({ more: time > 1, entries: [{ body: `mail-${time}` }] });
+    for (const time of [4, 3, 2, 1, 5, 6]) {
+      expect(current).toMatchObject({ more: time !== 6, entries: [{ body: `mail-${time}` }] });
       const before = current.entries[0]?.cursor;
       if (!before) throw new Error("Missing boundary");
       current = await page({ ...scope, limit: 1, before });
     }
     expect(current).toMatchObject({ more: false, entries: [] });
+  });
+
+  it("seeks both mailbox indexes without sorting on first and older pages", async () => {
+    const { send } = await team();
+    await bind();
+    await send("mail");
+    const before = (await page()).entries[0]?.cursor;
+    if (!before) throw new Error("Missing cursor");
+    for (const request of [scope, { ...scope, before }]) {
+      const plans: string[] = [];
+      expect((await read(request, [], plans)).ok).toBe(true);
+      const range = "before" in request ? " AND sequence<?" : "";
+      expect(plans).toContain(`SEARCH i USING INDEX inbox_by_mailbox (mailbox=?${range})`);
+      expect(plans).toContain(`SEARCH r USING INDEX inbox_returns_by_mailbox (mailbox=?${range})`);
+      expect(plans.join(" ")).not.toContain("TEMP B-TREE");
+    }
   });
 
   it("refuses invalid boundaries before querying mail", async () => {
@@ -542,7 +584,7 @@ describe("a person's inbox without handover", () => {
     }
   });
 
-  it("merges older returns below newer mail and loads their shared body once", async () => {
+  it("puts later returns first after a clock rollback and loads their shared body once", async () => {
     const { lead, spare, report, send } = await team();
     await bind();
     await report("spare", spare);
@@ -566,7 +608,7 @@ describe("a person's inbox without handover", () => {
     expect(world.host.pageHints.sent.filter((hint) => hint.kind === "mail")).toEqual([
       { person: viewer.id, kind: "mail" },
     ]);
-    await send("newer", 11000);
+    await send("incoming", 11000);
     await report("next-lead");
     await report("next-spare", spare);
     await world.core((core, host, context) =>
@@ -584,15 +626,15 @@ describe("a person's inbox without handover", () => {
     const result = await read({ ...scope, limit: 3 }, queries);
     if (!result.ok) throw new Error(result.error.code);
     const returned = { state: "returned", message: sent.message, body: "shared", returnedAt: 10000 };
-    expect(result.value).toMatchObject({ more: false, unread: 1, entries: [{ body: "newer" }, returned, returned] });
+    expect(result.value).toMatchObject({ more: false, unread: 1, entries: [returned, returned, { body: "incoming" }] });
     expect(
       result.value.entries
-        .slice(1)
+        .slice(0, 2)
         .map((entry) => entry.delivery)
         .sort(),
     ).toEqual([...sent.deliveries].sort());
     expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(2);
-    for (const entry of result.value.entries.slice(1)) {
+    for (const entry of result.value.entries.slice(0, 2)) {
       expect(await select(entry.delivery)).toEqual({ ok: true, value: { admissionTopology: "build", entry } });
     }
   });

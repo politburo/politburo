@@ -464,3 +464,25 @@ it("offers teams only in admitted workspaces and distinguishes filtered, incompl
   ])
     expect(present(complete, scope).empty).toBe("No matching mail");
 });
+
+it("keeps the sequence prefix at the Older boundary when a workspace clock steps back", () => {
+  const scope = { before: new Map() };
+  const a = answer("a", 10, 500);
+  const b = answer("b", ...Array.from({ length: 49 }, (_, i) => 100 - i));
+  const page = new Inbox({
+    scope,
+    settled: true,
+    candidates: new Map([
+      ["a", "hint"],
+      ["b", "hint"],
+    ]),
+  })
+    .withAnswer("a", a)
+    .withAnswer("b", b)
+    .page();
+  expect(page.entries.at(-1)?.cursor).toEqual(a.entries[0]?.cursor);
+  expect(page.older.get("a")?.sequence).toBe(2);
+  const initial = collectPage(scope, page.answers, true);
+  expect(initial.older).toEqual(page.older);
+  expect(initial.rows.at(-1)?.cursor.sequence).toBe(1);
+});

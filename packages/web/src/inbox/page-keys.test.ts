@@ -167,3 +167,43 @@ it("bounds all visible rows at a short answer's unknown continuation", () => {
   expect(none.gap).toBe(true);
   expect(none.older).toBeUndefined();
 });
+
+it("compares only available heads on refresh even when a later event has an earlier time", () => {
+  const a = answer("a", 500, 2);
+  const first = a.entries[0];
+  if (!first) throw new Error("Missing row");
+  first.cursor.at = checked(instant(10));
+  const start = collectPage(
+    scope,
+    new Map([
+      ["a", a],
+      ["b", answer("b", 50, 1)],
+    ]),
+    true,
+  );
+  const next = replacePage(start, "b", answer("b", 30, 1), scope);
+  expect(next.rows.map((row) => row.cursor.at)).toEqual([30, 10, 499]);
+  const updated = replacePage(next, "a", a, scope);
+  expect(updated.rows).toEqual(next.rows);
+  expect(updated.unread).toBe(3);
+});
+
+it("can refresh a full page from one workspace while another head remains unseen", () => {
+  const a = { ...answer("a", 200), more: true };
+  const start = collectPage(
+    scope,
+    new Map([
+      ["a", a],
+      ["b", answer("b", 100)],
+    ]),
+    true,
+  );
+  expect(start.rows).toHaveLength(50);
+  const next = replacePage(start, "a", { ...answer("a", 201), more: true }, scope);
+  expect(next.shown).toBe(50);
+  expect(next.older?.get("a")?.sequence).toBe(152);
+  expect(next.refresh).toBe(false);
+  const unknown = replacePage(next, "a", answer("a", 120), scope);
+  expect(unknown.shown).toBe(0);
+  expect(unknown.gap).toBe(true);
+});
