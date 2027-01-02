@@ -129,7 +129,7 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
       )
         return failure(403);
       if (!name.ok || url.searchParams.size !== 2) return failure(400);
-      const capacity = request.headers.get("sec-websocket-protocol") === "inbox-live, inbox-full";
+      const capacity = /^inbox-live[ \t]*,[ \t]*inbox-full$/.test(request.headers.get("sec-websocket-protocol") ?? "");
       const headers = new Headers({ cookie, origin, upgrade: "websocket" });
       if (capacity) headers.set("Sec-WebSocket-Protocol", "inbox-live");
       const answer = await env.WORKSPACE.getByName(name.value).fetch(

@@ -292,6 +292,19 @@ it("refuses only the newest page at capacity and keeps a listener through evicti
   const tabs: Awaited<ReturnType<typeof connect>>[] = [];
   for (let i = 0; i < PAGE_CAP; i++) tabs.push(await connect(name, upgrade()));
   expect((await stub.fetch(upgrade())).status).toBe(429);
+  const url = `${origin}/workspaces?live=socket&workspace=${name}`;
+  async function attempt(protocol?: string, authorised = true) {
+    const headers = upgrade().headers;
+    if (protocol) headers.set("Sec-WebSocket-Protocol", protocol);
+    if (!authorised) headers.delete("cookie");
+    return exports.default.fetch(new Request(url, { headers }));
+  }
+  for (const protocol of [undefined, "inbox-live", "inbox-full, inbox-live", "inbox-live, inbox-full, extra"]) {
+    const answer = await attempt(protocol);
+    expect(answer.status).toBe(429);
+    expect(answer.headers.has("Page-Capacity")).toBe(false);
+  }
+  expect((await attempt("inbox-live, inbox-full", false)).status).toBe(401);
   await evictDurableObject(stub);
   await runInDurableObject(stub, async (instance, state) => {
     expect(instance.holds.open()).toBe(1);

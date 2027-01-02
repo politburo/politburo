@@ -1050,6 +1050,7 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
 });
 
 type Live = {
+  reportsCapacity: boolean;
   coverage: "known" | "subtotal" | "unavailable";
   continuity: string;
   form: { page: string; revision: number; csrf: string; snapshot: string; missing: string };
@@ -1066,6 +1067,7 @@ it("keeps two tabs independent after silence and refreshes just the authorised c
   const first = await open(),
     second = await open();
   expect(turns.size).toBe(0);
+  expect(first.reportsCapacity).toBe(true);
   expect(first.sockets).toEqual([{ workspace: "known", address: "/workspaces?live=socket&workspace=known" }]);
   expect(first.form.page === second.form.page).toBe(false);
   expect(JSON.stringify(first)).not.toContain(entry.body);

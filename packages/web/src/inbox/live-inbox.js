@@ -7,6 +7,10 @@ export function followInbox(scope, view) {
   let continuity = view.continuity;
   let ended = false;
   let away = false;
+  // A new scope read (including after a hidden tab) must not shorten the
+  // wait for an address whose workspace has no slot for this page.
+  const cooldown = 5 * 60 * 1000;
+  const nextAttempt = new Map();
 
   function stop() {
     clearTimeout(retry);
@@ -15,6 +19,7 @@ export function followInbox(scope, view) {
     if (!old) return;
     old.controller.abort();
     for (const timer of old.deadlines) clearTimeout(timer);
+    for (const { timer } of old.full.values()) clearTimeout(timer);
     for (const socket of old.sockets) socket.close();
   }
 
@@ -124,7 +129,7 @@ export function followInbox(scope, view) {
         }
         delay = 1000;
         last = new Date();
-        view.current(last);
+        view.current();
       }
     } catch {
       disconnect(run);
@@ -139,12 +144,38 @@ export function followInbox(scope, view) {
     void drain(run);
   }
 
+  function retryFull(run, addresses) {
+    if (!current(run)) return;
+    for (const address of addresses) {
+      const held = run.full.get(address);
+      if (!held) continue;
+      clearTimeout(held.timer);
+      run.full.delete(address);
+      run.queue.push({ address, names: held.names });
+    }
+    connect(run);
+  }
+
+  function pause(run, address, names, wait) {
+    if (names.has(run.first)) run.first = undefined;
+    const timer = setTimeout(() => retryFull(run, [address]), Math.ceil(wait));
+    run.full.set(address, { names, timer });
+    view.full(() => {
+      if (!current(run)) return;
+      if (run.timedOut) {
+        for (const key of run.full.keys()) nextAttempt.delete(key);
+        void start();
+      } else retryFull(run, run.full.keys());
+    });
+  }
+
   function connect(run) {
     while (current(run) && run.connecting < 4 && run.queue.length) {
       const { address, names } = run.queue.shift();
       const url = local(address);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      const socket = new WebSocket(url);
+      if (nextAttempt.has(address)) nextAttempt.set(address, performance.now() + cooldown);
+      const socket = run.reportsCapacity ? new WebSocket(url, ["inbox-live", "inbox-full"]) : new WebSocket(url);
       run.sockets.add(socket);
       for (const name of names) run.groups.set(name, { names, socket });
       run.connecting++;
@@ -168,6 +199,10 @@ export function followInbox(scope, view) {
       run.deadlines.add(deadline);
       socket.onopen = () => {
         if (!current(run) || !run.sockets.has(socket)) return;
+        // This upgrade carries only a close. Never start a catch-up read
+        // or count it as a subscription, even for a single-workspace page.
+        if (socket.protocol === "inbox-full") return;
+        nextAttempt.delete(address);
         clearTimeout(deadline);
         run.deadlines.delete(deadline);
         run.connecting--;
@@ -177,6 +212,7 @@ export function followInbox(scope, view) {
       };
       socket.onmessage = ({ data }) => {
         if (!current(run) || !run.sockets.has(socket)) return;
+        if (socket.protocol === "inbox-full") return;
         if (data === "changed" && names.size === 1) hint(run, names, names.values().next().value);
         else {
           try {
@@ -188,6 +224,18 @@ export function followInbox(scope, view) {
       };
       socket.onclose = ({ code }) => {
         if (!current(run) || !run.sockets.has(socket)) return;
+        if (code === 4429 && socket.protocol === "inbox-full") {
+          clearTimeout(deadline);
+          run.deadlines.delete(deadline);
+          run.sockets.delete(socket);
+          run.connecting--;
+          for (const name of names) run.groups.delete(name);
+          nextAttempt.set(address, performance.now() + cooldown);
+          pause(run, address, names, cooldown);
+          connect(run);
+          void drain(run);
+          return;
+        }
         if (code === 1008) for (const name of names) view.remove(name);
         disconnect(run);
       };
@@ -202,6 +250,7 @@ export function followInbox(scope, view) {
       pending: new Set(),
       waiting: new Set(),
       groups: new Map(),
+      full: new Map(),
       sockets: new Set(),
       queue: [],
       connecting: 0,
@@ -214,6 +263,7 @@ export function followInbox(scope, view) {
       target.searchParams.set("live", "open");
       const initial = await read(run, target);
       if (!current(run)) return;
+      run.reportsCapacity = initial.reportsCapacity === true;
       run.refresh = local(initial.refresh);
       run.form = initial.form;
       const addresses = new Map();
@@ -234,7 +284,9 @@ export function followInbox(scope, view) {
         return;
       }
       for (const [address, names] of addresses) {
-        if (names.has(view.selected)) {
+        const remaining = (nextAttempt.get(address) ?? 0) - performance.now();
+        if (remaining > 0) pause(run, address, names, remaining);
+        else if (names.has(view.selected)) {
           run.first = view.selected;
           run.queue.unshift({ address, names });
         } else run.queue.push({ address, names });

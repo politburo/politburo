@@ -77,6 +77,7 @@ export async function startPage(session: Session, requested: Scope, initial: Inb
     {
       form,
       coverage: initial.count.kind,
+      reportsCapacity: true,
       continuity: await readerProof(session, requested),
       refresh: inboxPath(scope, { live: "refresh" }),
       sockets: initial.admitted.map((workspace) => ({
