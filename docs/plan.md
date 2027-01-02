@@ -153,7 +153,7 @@ flowchart TB
   WorkspaceTree --> SingleTarget["#637 part 7 Check one selected recipient, built"]
   SingleTarget --> TeamSend
   TeamSend --> Frame["#763 part 1 Inbox and team frame, built"]
-  Frame --> SidebarTree["#763 part 2 Tree search and details"]
+  Frame --> SidebarTree["#763 part 2 Tree search and rows, built"]
   TeamTree --> TeamConversations
   TeamTree --> LiveTree["Automatic tree updates"]
   LiveUpdates --> LiveTree
@@ -292,6 +292,7 @@ These do not block the minimum version, but will surface while it is built.
 - **Answered by [#354](https://github.com/politburo/politburo/issues/354), 25 Dec 2026: a global install or a bare `politburo` for the kit's commands** (asked 23 Dec 2026, #288). A CLI installed on the `PATH` prints plain `politburo` only where it can tell this very copy, or an install of the same version, is the one the shell would run, after the folder's own pinned copy and before `npx`, which it prints wherever it cannot. `init --allow-bare` writes allow rules for the bare name, off by default, which name no version and trust whatever `politburo` comes first on the `PATH`. The hooks and the invite's prompt stay on `npx`.
 - **Notifying a person outside the CLI and web view.**
 - **Retention** of message bodies and the log.
+- **What can Find see?** [Only names on this page](decisions/763-tree.md).
 - **What does opening the sidebar read?** [Nothing extra](decisions/763-frame.md). The phone menu has its own address in the same document.
 - **How does a person check one workspace?** [Open its team page](decisions/637-tree-page.md) and refresh it when needed.
 - **Can a team mute inherited push?** [Yes](decisions/636-notification-settings.md). A nearer notification choice wins over a parent push choice unless push is set at that scope or closer.
