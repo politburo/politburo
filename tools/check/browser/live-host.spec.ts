@@ -389,3 +389,42 @@ for (const scenario of ["reply", "notice", "background"]) {
     await expect(page.locator(".mail-detail")).toHaveCount(0, { timeout: 1500 });
   });
 }
+
+test("a full workspace signals capacity to an opted-in browser without a page slot", async ({ page }) => {
+  const name = `full-${crypto.randomUUID()}`;
+  await workspace(name);
+  await signIn(page);
+  // Keep the authenticated origin but stop the inbox's own subscriptions.
+  await page.goto(`${origin}/empty-test-page`);
+  const results = await page.evaluate(async (workspace) => {
+    const url = new URL(`/workspaces?live=socket&workspace=${workspace}`, location.href);
+    url.protocol = "ws:";
+    const held: WebSocket[] = [];
+    for (let n = 0; n < 10; n++) {
+      const socket = n === 0 ? new WebSocket(url, ["inbox-live", "inbox-full"]) : new WebSocket(url);
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve();
+        socket.onclose = () => reject(new Error(`Could not fill workspace at ${n}`));
+      });
+      if (n === 0 && socket.protocol !== "inbox-live") throw new Error("Missing live protocol");
+      held.push(socket);
+    }
+    const attempts = [];
+    for (let n = 0; n < 3; n++) {
+      const socket = new WebSocket(url, ["inbox-live", "inbox-full"]);
+      let protocol = "";
+      let frames = 0;
+      socket.onmessage = () => frames++;
+      socket.onopen = () => {
+        protocol = socket.protocol;
+      };
+      const code = await new Promise<number>((resolve) => {
+        socket.onclose = (event) => resolve(event.code);
+      });
+      attempts.push({ protocol, frames, code });
+    }
+    for (const socket of held) socket.close();
+    return attempts;
+  }, name);
+  expect(results).toEqual(Array(3).fill({ protocol: "inbox-full", frames: 0, code: 4429 }));
+});

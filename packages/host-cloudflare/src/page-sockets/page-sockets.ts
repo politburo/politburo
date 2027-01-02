@@ -36,6 +36,7 @@ export class PageSockets implements PageHints {
     const reader = await this.#access.start(request);
     if (!reader || !(await this.#access.admits(reader.person)) || reader.expiry <= Date.now())
       return new Response(null, { status: 403 });
+    const reportsCapacity = request.headers.get("Sec-WebSocket-Protocol") === "inbox-live";
     const open = this.open();
     if (open.length >= PAGE_CAP) {
       for (const socket of open) {
@@ -43,11 +44,17 @@ export class PageSockets implements PageHints {
         if (attached.expiry <= Date.now()) socket.close(1008);
       }
     }
-    if (open.length >= PAGE_CAP && this.open().length >= PAGE_CAP) return new Response(null, { status: 429 });
+    if (open.length >= PAGE_CAP && this.open().length >= PAGE_CAP) {
+      const headers = new Headers();
+      if (reportsCapacity) headers.set("Page-Capacity", "full");
+      return new Response(null, { status: 429, headers });
+    }
     const pair = new WebSocketPair();
     this.#state.acceptWebSocket(pair[1], [PAGE_TAG]);
     pair[1].serializeAttachment(reader);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    const headers = new Headers();
+    if (reportsCapacity) headers.set("Sec-WebSocket-Protocol", "inbox-live");
+    return new Response(null, { status: 101, webSocket: pair[0], headers });
   }
   changed({ person }: PageHint): Promise<void> {
     const job = this.#route(person);
