@@ -144,3 +144,84 @@ test("an oversized open on Back offers ordinary checked navigation", async ({ pa
   await reload.click();
   await expect(page.getByText("protected", { exact: true })).toBeVisible();
 });
+
+for (const scenario of ["confirmed panes", "partial access", "selected first"]) {
+  test(`return while refresh is held: ${scenario}`, async ({ page, request }) => {
+    const sample = await request.get("/gallery/reply/live-thread");
+    expect(sample.ok()).toBe(true);
+    const html = (await sample.text()).replace(
+      'data-controller="inbox"',
+      'data-controller="inbox" data-reader="example"',
+    );
+    let returning = false;
+    const posts: string[] = [];
+    await page.routeWebSocket("**/*", () => {});
+    await page.route("**/workspaces?*", async (route) => {
+      const req = route.request();
+      const action = new URL(req.url()).searchParams.get("live");
+      if (!action) return route.fulfill({ contentType: "text/html", body: html });
+      if (action === "open") {
+        const partial = returning && scenario === "partial access";
+        const names = !returning ? ["shop"] : partial ? ["visible"] : ["a", "b", "c", "d", "shop"];
+        return route.fulfill({
+          json: {
+            coverage: partial ? "subtotal" : "known",
+            continuity: "example",
+            form: { page: "example", revision: 0, csrf: "" },
+            refresh: "/workspaces?live=refresh",
+            sockets: names.map((workspace) => ({ workspace, address: `/socket/${workspace}` })),
+          },
+        });
+      }
+      if (returning) {
+        posts.push(new URLSearchParams(req.postData() ?? "").get("workspace") ?? "");
+        return;
+      }
+      return route.fulfill({
+        json: {
+          workspace: "shop",
+          parent: 0,
+          parentProof: "",
+          form: { page: "example", revision: 1, csrf: "" },
+          rows: [{ workspace: "shop", delivery: "one" }],
+          fragment: html,
+          unread: 1,
+        },
+      });
+    });
+    await page.goto("/workspaces?in=shop&delivery=one");
+    await expect(page.locator("#status")).toContainText("Current at");
+    const draft = page.locator(".composer textarea");
+    await draft.fill("Still writing");
+    await page.locator(".mail-row").evaluate((row) => {
+      const copy = row.cloneNode(true);
+      if (!(copy instanceof HTMLElement)) throw new Error("Missing row");
+      const form = copy.querySelector("form");
+      if (!form) throw new Error("Missing row action");
+      form.action = "/workspaces?in=refused&delivery=two";
+      row.after(copy);
+    });
+    returning = true;
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect.poll(() => posts.length).toBe(1);
+    if (scenario === "selected first") {
+      expect(posts).toEqual(["shop"]);
+      return;
+    }
+    await expect(page.locator("#status")).toContainText("Checking inbox");
+    await expect(page.locator(".mail-panes")).toBeVisible({ timeout: 1000 });
+    await expect(page.locator('.mail-row form[action*="refused"]')).toHaveCount(0);
+    if (scenario === "partial access") {
+      await expect(page.locator(".mail-row")).toHaveCount(0);
+      await expect(page.locator(".mail-detail")).toBeHidden();
+      await expect(page.locator(".mail-list")).toBeVisible();
+    } else {
+      await expect(draft).toBeVisible();
+      await expect(draft).toHaveValue("Still writing");
+      await expect(draft).toBeFocused();
+    }
+  });
+}

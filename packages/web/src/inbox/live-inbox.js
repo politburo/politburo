@@ -76,7 +76,11 @@ export function followInbox(scope, view) {
     run.reading = true;
     try {
       while (current(run) && run.pending.size) {
-        const name = run.pending.values().next().value;
+        // Other upgrades can finish first. Keep their hints queued until
+        // the selected workspace has subscribed and can be checked.
+        const name = run.first ?? run.pending.values().next().value;
+        if (!run.pending.has(name)) return;
+        run.first = undefined;
         run.pending.delete(name);
         const parent = run.form;
         const result = await read(
@@ -206,7 +210,12 @@ export function followInbox(scope, view) {
         stop();
         return;
       }
-      for (const [address, names] of addresses) run.queue.push({ address, names });
+      for (const [address, names] of addresses) {
+        if (names.has(view.selected)) {
+          run.first = view.selected;
+          run.queue.unshift({ address, names });
+        } else run.queue.push({ address, names });
+      }
       connect(run);
       void drain(run);
     } catch {

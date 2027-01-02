@@ -19,7 +19,6 @@ export function watchPage(root, times) {
   let older = list.querySelector(":scope > a.mail-action");
   let waiting = false;
   let focus;
-  let started = false;
   let pendingDetail;
   const id = ({ workspace, delivery }) => `mail-${workspace.length}-${workspace}-${delivery}`;
   const rows = () => Array.from(list.querySelectorAll(".mail-row"));
@@ -153,6 +152,7 @@ export function watchPage(root, times) {
   }
   return followInbox(scope, {
     continuity: root.dataset.reader,
+    selected,
     detail(name) {
       if (name !== selected || !delivery) return {};
       const fields = { delivery };
@@ -192,10 +192,11 @@ export function watchPage(root, times) {
         older?.remove();
         older = null;
         if (!complete) list.querySelector(".mail-empty")?.remove();
-        panes.hidden = false;
       }
-      if (!started) message("Checking inbox");
-      started = true;
+      message("Checking inbox");
+      panes.hidden = false;
+      if (!waiting && focus?.isConnected) focus.focus({ preventScroll: true });
+      focus = undefined;
     },
     remove,
     update(change) {
@@ -261,8 +262,6 @@ export function watchPage(root, times) {
     current(at) {
       panes.hidden = false;
       message(`Current at ${at.toLocaleTimeString()}`);
-      if (focus?.isConnected) focus.focus({ preventScroll: true });
-      focus = undefined;
     },
     incomplete(again) {
       panes.hidden = false;

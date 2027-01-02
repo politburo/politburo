@@ -54,6 +54,8 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       let arrived = false;
       let failure = false;
       let revoked = false;
+      let held: Promise<void> | undefined;
+      let missing = false;
       await page.routeWebSocket("**/*", (ws) => {
         socket = ws;
       });
@@ -79,10 +81,11 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
               continuity: "gallery",
               form: { page: "example", revision: 0, csrf: "" },
               refresh: "/workspaces?live=refresh",
-              sockets: [{ workspace: "shop", address: "/example" }],
+              sockets: missing ? [] : [{ workspace: "shop", address: "/example" }],
             },
           });
         if (action === "refresh") {
+          await held;
           if (failure) return route.fulfill({ status: 409 });
           const parent = Number(new URLSearchParams(req.postData() ?? "").get("revision"));
           return route.fulfill({
@@ -170,6 +173,42 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         const draft = page.locator(".composer textarea");
         await draft.fill("Please use matte paper.");
         await still("conversation");
+        const leave = () =>
+          page.evaluate(() => {
+            window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+          });
+        const resume = () =>
+          page.evaluate(() => {
+            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+          });
+        await leave();
+        await expect(draft).toBeHidden();
+        await still("suspended");
+        const release = Promise.withResolvers<void>();
+        held = release.promise;
+        const refreshing = page.waitForRequest((req) => new URL(req.url()).searchParams.get("live") === "refresh");
+        await resume();
+        await refreshing;
+        try {
+          await expect(status).toHaveText("Checking inbox");
+          await expect(draft).toBeFocused();
+          await expect(draft).toHaveValue("Please use matte paper.");
+          await still("checking");
+        } finally {
+          held = undefined;
+          release.resolve();
+        }
+        await expect(status).toContainText("Current at");
+        await leave();
+        incomplete = missing = true;
+        await resume();
+        await expect(status).toContainText("Selection unconfirmed");
+        await expect(draft).toBeHidden();
+        await still("unconfirmed");
+        incomplete = missing = false;
+        await retry.click();
+        await expect(status).toContainText("Current at");
+        await expect(draft).toHaveValue("Please use matte paper.");
         await page.getByText("Add a reference", { exact: true }).click();
         await draft.focus();
         arrival = true;
