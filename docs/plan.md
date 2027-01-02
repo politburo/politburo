@@ -270,7 +270,7 @@ These do not block the minimum version, but will surface while it is built.
 - **What if another tab already received the message?** [#633 part 3](decisions/633-choose-delivery.md) accepts the choice without another event, even after processing.
 - **When does a visitor see a warning?** [Answered by #702](decisions/702-landing.md). Only an unusable link brings the warning. A missing or stale session opens the plain landing page.
 - **Must the web view share the API address?** [Answered by #692](decisions/692-web-origin.md). A deployment can set a separate web origin before registering passkeys.
-- **How can a reviewer see a sign-in journey safely?** [Fixed browser examples](decisions/680-safe-recording.md) and [evidence on the pull request](decisions/680-evidence-ref.md), #680, 31 Dec 2026.
+- **How can a reviewer see a sign-in journey safely?** [Fixed browser examples](decisions/680-safe-recording.md) and [evidence on the pull request](decisions/680-evidence-ref.md), #680, 31 Dec 2026. [Recording checks](decisions/770-recording-check.md) distinguish a chance prefix from sign-in data and give a safe reason for refusal, #770, 2 Jan 2027.
 - **How does the CLI open a link without handing the browser a credential?** [Answered by #631](decisions/631-launcher.md), 31 Dec 2026. Only the short-lived link goes to the launcher.
 - **Does a browser switch leave the old session signed in?** [Answered by #631](decisions/631-browser-switch.md), 31 Dec 2026. Successful redemption ends it in the same transaction.
 - **What if someone loses a passkey?** [Use the CLI link](decisions/632-entry.md), then remove the lost passkey and add a new one.
