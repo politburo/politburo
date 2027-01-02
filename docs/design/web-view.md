@@ -287,9 +287,25 @@ Each new read takes the authenticated person, workspace and scope. Check current
 
 With me checks the same current role as the personal inbox before reading closure or mail. The recipient sees only their copy and the original other-recipient count. For a send, join the recorded delivery ids to the inbox and read whether a returned copy was taken from its return event. Keep the recorded generation where present. Never infer the historical reader from today’s binding. Load one body per displayed message. Reading changes no receipt or listener cursor.
 
-Show the position key on both sides of the conversation. Use the short name for the avatar initial, as in the inbox. Resolve the recorded id only after admission, for a displayed incoming sender or an original recipient of the viewer’s own send. Cache each distinct position once per read. A group or team keeps its original address and each outcome names the position that received that copy. Retirement leaves the key available. A new session or another position with the same name cannot change the recorded generation.
+Show the position key on both sides of the conversation. Use the short name for the avatar initial, as in the inbox. Resolve the recorded id only after admission. Load the current position for a displayed incoming sender or an original recipient of the viewer’s own send. Cache that display lookup once per distinct position per read. A group or team keeps its original address and each outcome names the position that received that copy. Retirement leaves the key available. A new session or another position with the same name cannot change the recorded generation.
 
-Read up to 100 candidates in each direction, newest first by log sequence. Filter by topology and position. Show up to 50 in chronological order. If a batch has no matches, try up to five batches in all. Older can follow even an empty page. Its two boundaries keep the first unused row on each side and belong to one viewer, workspace and set of filters.
+Read up to 100 candidates in each direction, newest first by log sequence. Filter by topology and optionally by position or [team](../decisions/637-personal-team.md). Show up to 50 in chronological order. If a batch has no matches, try up to five batches in all. Older can follow even an empty page. Its two boundaries keep the first unused row on each side and belong to one viewer, workspace and set of filters.
+
+A team filter needs a topology. Match the exact team path, optionally including descendants across a slash boundary. The team `app` includes `app/sub` only with descendants enabled and never includes `apple`. Bind the path and that choice to both Older boundaries. A position filter uses its immutable id across session changes. The position and team filters are separate choices. Neither changes the audience for a send.
+
+#### Cost of a personal team filter
+
+[The read](../../packages/core/src/mailbox/conversation.ts) seeks personal sends through `person_sent` and copies through `inbox_by_mailbox`. For one batch, gather the distinct position ids on the other side of those exchanges in the selected topology. Seek version one of each position stream through the existing unique index in one query. Both released versions of `PositionCreated` record the team, which survives changes of session and retirement. Cache matches and misses across batches. A multicast with several matching recipients appears once with all its original outcomes.
+
+[The Workers pool test](../../packages/host-cloudflare/src/rows-written/rows-written.test.ts) measures the private read after setup, excluding authentication and opening storage. A person sends and receives one message each with two teams. The test then adds synthetic copies of both directions with the other team. Each cell gives SQL statements and cursor rows read. All calls wrote zero rows.
+
+| Selection | Four original messages | 1,000 added | 10,000 added |
+| --- | --- | --- | --- |
+| Workspace or topology | 15 / 32 | 106 / 608 | 106 / 608 |
+| Exact team | 12 / 30 | 14 / 2,008 | 14 / 2,008 |
+| Position | 11 / 24 | 13 / 2,005 | 13 / 2,005 |
+
+The wide pages after seeding show 50 outgoing messages, each with its body and delivery outcomes. The team and position pages have no matches in five batches and offer Older. With 1,000 added messages, the next team page visits the incoming side (14 statements, 1,521 rows), then the next returns the original pair (12 statements, 30 rows). After 10,000 added messages, sending to another 39 distinct positions raises the sparse team read to 2,125 rows in 14 statements. The batch limit bounds candidates, not recipient count, stream length for displayed positions or the number of pages needed to reach a match.
 
 **[Who can inspect](../decisions/601-inspection.md).** For [#116](https://github.com/politburo/politburo/issues/116), require `read_threads` over both positions on each visible delivery. Check the grant alone. Owners have it and [admins](mcp-tool-surface.md#peoples-mailboxes) will too under #526. With mixed recipients, show only the deliveries between positions. No other person sees mail with a person at either end. Opening an observed conversation appends no event, advances no listener cursor and triggers no notice. A new delivery there can itself qualify under [All](#what-calls-for-attention). Check log, counts and receipts before and after inspection. The viewer's own sender history needs no observer grant.
 

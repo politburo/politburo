@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import {
@@ -8,9 +9,10 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import { messageOthersProjector } from "../message-others/message-others.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
-import { topologyName } from "../topology-document/topology-names.ts";
+import { parseTeamPath, topologyName } from "../topology-document/topology-names.ts";
 import type { ConversationRead } from "./conversation.ts";
 
 let world: HttpWorld;
@@ -68,7 +70,7 @@ async function team(topology = "build") {
   return { incoming, outgoing, lead, spare, bind, session };
 }
 
-function read(request: ConversationRead = scope, queries: string[] = []) {
+function read(request: ConversationRead = scope, queries: string[] = [], plans?: string[]) {
   // Workspace admission already reads bindings. Count the additional reads for displayed mail.
   let displaying = false;
   return world.core((core, host) =>
@@ -81,7 +83,16 @@ function read(request: ConversationRead = scope, queries: string[] = []) {
                 exec: async () => {
                   throw new Error("Conversation wrote storage");
                 },
-                query: (sql, params) => {
+                query: async (sql, params) => {
+                  if (
+                    plans &&
+                    (sql.includes("FROM inbox i ") ||
+                      sql.includes("type='MessageStored'") ||
+                      sql.includes("stream_id IN"))
+                  ) {
+                    for (const row of await tx.query(`EXPLAIN QUERY PLAN ${sql}`, params))
+                      plans.push(String(row.detail));
+                  }
                   if (sql.includes("FROM message_bodies")) displaying = true;
                   queries.push(
                     params[0] === "position" ||
@@ -184,6 +195,7 @@ it("shows the viewer’s copy alone and one send with its recorded deliveries ac
     host.storage.transaction((tx) => core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now })),
   );
   expect(await page()).toEqual(answer);
+  expect(await page(selectedTeam("app"))).toEqual(answer);
   expect((await page({ ...scope, position: made(positionId(spare)) })).entries).toMatchObject([{ body: "both" }]);
   expect((await page({ ...scope, caller: { kind: "person", id: "owner" } })).entries).toEqual([]);
 });
@@ -258,6 +270,7 @@ it("names the exact session recipients of a group send", async () => {
     },
   ]);
   expect(queries.filter((q) => q === "position stream")).toHaveLength(2);
+  expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["group"]);
 });
 
 it("retains the sending topology and position address after retirement and a role change", async () => {
@@ -325,6 +338,7 @@ it("retains the sending topology and position address after retirement and a rol
     host.storage.transaction((tx) => core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now })),
   );
   expect(await page(request)).toEqual(answer);
+  expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["sent", "new"]);
 });
 
 it("keeps a buffered match and scopes both Older boundaries at equal times", async () => {
@@ -615,4 +629,216 @@ it("expires two personal sends despite a rejected first hint and gives neither h
   await alarm();
   expect(attempts).toHaveLength(2);
   expect((await world.log()).filter((event) => event.type === "DeliveryReturned")).toHaveLength(2);
+});
+
+function selectedTeam(path: string, descendants = false) {
+  return { ...scope, topology: made(topologyName("build")), team: { path: made(parseTeamPath(path)), descendants } };
+}
+
+async function extendedTeam() {
+  const original = await team();
+  const document = {
+    topology: "build",
+    teams: {
+      app: { lead: { role: "lead" }, spare: { role: "worker" }, teams: { sub: { helper: { role: "worker" } } } },
+      apple: { outsider: { role: "worker" } },
+    },
+  };
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post("apply_topology", { topology: "build", commandId: "extend", baseVersion: 1, document }, owner),
+    ),
+  );
+  const child = applied.positions.find((p) => p.key === "app/sub/helper")?.id;
+  const other = applied.positions.find((p) => p.key === "apple/outsider")?.id;
+  if (!child || !other) throw new Error("Missing teams");
+  return { ...original, child, other };
+}
+
+it("keeps a mixed-team send once with both outcomes in each exact team", async () => {
+  const { lead, other, bind, outgoing } = await extendedTeam();
+  await bind("outsider", other);
+  const sessions = [lead, other].map((position) => ({ position, generation: 1 }));
+  const sent = await outgoing("both-teams", { kind: "selection", sessions });
+  for (const path of ["app", "apple"]) {
+    const { entries } = await page(selectedTeam(path));
+    expect(entries).toMatchObject([{ direction: "outgoing", message: sent.message, body: "both-teams" }]);
+    const entry = entries[0];
+    if (entry?.direction !== "outgoing") throw new Error("Missing send");
+    expect(entry.deliveries).toHaveLength(2);
+    for (const session of sessions)
+      expect(entry.deliveries).toContainEqual(
+        expect.objectContaining({
+          recipient: { kind: "session", ...session },
+          state: "created",
+        }),
+      );
+  }
+});
+
+it("scopes both directions to a team, its children or the original position across replacement", async () => {
+  const { incoming, outgoing, lead, bind, child, other } = await extendedTeam();
+  await incoming("one");
+  await outgoing("child", { kind: "position", position: child });
+  await outgoing("prefix", { kind: "position", position: other });
+  await bind("again");
+  await outgoing("two", { kind: "session", position: lead, generation: 2 });
+  const exact = selectedTeam("app");
+  const subtree = selectedTeam("app", true);
+  const entries = (await page(exact)).entries;
+  expect(entries).toMatchObject([
+    { body: "one", sender: { position: lead, generation: 1 } },
+    { body: "two", to: { position: lead, generation: 2 } },
+  ]);
+  expect((await page({ ...scope, position: made(positionId(lead)) })).entries).toEqual(entries);
+  expect((await page(subtree)).entries.map((e) => e.body)).toEqual(["one", "child", "two"]);
+  expect((await page(selectedTeam("app/sub"))).entries.map((e) => e.body)).toEqual(["child"]);
+  const { older } = await page({ ...subtree, limit: 1 });
+  if (!older) throw new Error("Missing team cursor");
+  for (const changed of [scope, exact, selectedTeam("apple", true)])
+    expect(await read({ ...changed, before: older })).toEqual(denied);
+  expect(await read({ ...scope, team: exact.team })).toEqual(denied);
+  expect(await read({ ...exact, position: made(positionId(lead)) })).toEqual(denied);
+});
+
+it("preserves both older boundaries through an empty page of nonmatching team sends", async () => {
+  const { incoming, outgoing } = await team();
+  await incoming("first");
+  await outgoing("second");
+  await incoming("third");
+  const document = {
+    topology: "build",
+    teams: { app: { lead: { role: "lead" }, spare: { role: "worker" } }, other: { peer: { role: "worker" } } },
+  };
+  const added = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post("apply_topology", { topology: "build", baseVersion: 1, commandId: "expand", document }, owner),
+    ),
+  );
+  const position = added.positions.find((p) => p.key === "other/peer")?.id;
+  if (!position) throw new Error("Missing peer");
+  await outgoing("other", { kind: "position", position });
+  await unrelated(499);
+  const request = selectedTeam("app");
+  const queries: string[] = [];
+  const first = await page(request, queries);
+  expect(first.entries).toEqual([]);
+  expect(queries.filter((q) => q.includes("type='MessageStored'"))).toHaveLength(5);
+  expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
+  if (!first.older) throw new Error("Missing sparse cursor");
+  let before = first.older;
+  for (const body of ["third", "second", "first"]) {
+    const older = await page({ ...request, limit: 1, before });
+    expect(older.entries.map((e) => e.body)).toEqual([body]);
+    if (body === "first") expect(older.older).toBeUndefined();
+    else if (older.older) before = older.older;
+    else throw new Error("Lost a complementary boundary");
+  }
+});
+
+it("seeks both personal sides and the creation event, excluding inspected and other people's mail", async () => {
+  const { incoming, outgoing, session, spare } = await team();
+  await incoming("received");
+  await outgoing("mine");
+  const to = { kind: "position", position: spare };
+  for (const [id, caller] of [
+    ["owned", owner],
+    ["between", session],
+  ] as const) {
+    resultOf(await world.post("send", { commandId: id, topology: "build", to, kind: "inform", body: id }, caller));
+  }
+  const plans: string[] = [];
+  const result = await read(selectedTeam("app"), [], plans);
+  expect(result.ok && result.value.entries.map((e) => e.body)).toEqual(["received", "mine"]);
+  expect(plans).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/SEARCH i USING INDEX inbox_by_mailbox/),
+      expect.stringMatching(/SEARCH events USING INDEX person_sent/),
+      expect.stringMatching(/SEARCH events USING INDEX .*stream_kind=.*stream_id=.*stream_version=/),
+    ]),
+  );
+  expect(plans.join(" ")).not.toMatch(/SCAN (events|i)\b|TEMP B-TREE/);
+});
+
+it("rolls the personal send index and copies back together, then shows one committed retry", async () => {
+  const { lead } = await team();
+  const failed = new Error("before commit");
+  const send = (abort: boolean) =>
+    world.core((core, host, context) => {
+      const storage: Storage = {
+        transaction: (work) =>
+          host.storage.transaction(async (tx) => {
+            const answer = await work(tx);
+            if (abort) {
+              expect(await tx.query("SELECT sequence FROM events WHERE type='MessageStored'", [])).toHaveLength(1);
+              expect(await tx.query("SELECT sequence FROM inbox", [])).toHaveLength(1);
+              throw failed;
+            }
+            return answer;
+          }),
+      };
+      return core.sendMessage(
+        { ...host, storage },
+        {
+          context,
+          command: {
+            commandId: command("retry"),
+            topology: made(topologyName("build")),
+            sender: { kind: "person", person: "viewer" },
+            to: { kind: "position", position: made(positionId(lead)) },
+            kind: "inform",
+            body: "once",
+            readsSessions: true,
+          },
+        },
+      );
+    });
+  const before = await world.log();
+  await expect(send(true)).rejects.toBe(failed);
+  expect(await world.log()).toEqual(before);
+  expect((await page(selectedTeam("app"))).entries).toEqual([]);
+  expect((await send(false)).ok).toBe(true);
+  expect((await send(false)).ok).toBe(true);
+  expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["once"]);
+});
+
+it("reads a released position and personal copy after rebuilding both projections", async () => {
+  await team();
+  resultOf(await world.post("bind_role", { ...role, person: "recipient", commandId: "recipient" }, owner));
+  await world.core((core, host, context) =>
+    host.storage.transaction(async (tx) => {
+      for (const event of [
+        readEventFixture("PositionCreated", 1),
+        readEventFixture("MessageStored", 3),
+        readEventFixture("DeliveryCreated", 3),
+      ]) {
+        const appended = await core.appendEvents(tx, {
+          stream: event.stream,
+          expectedVersion: 0,
+          recordedAt: event.recordedAt,
+          events: [event],
+        });
+        if (!appended.ok) throw new Error(appended.error.code);
+      }
+      await tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
+        "message-3",
+        new TextEncoder().encode("fixture body"),
+        context.now,
+      ]);
+      await core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now });
+      await core.rebuildProjector(tx, { projector: messageOthersProjector, at: context.now });
+    }),
+  );
+  const caller = { kind: "person", id: "recipient" } as const;
+  expect((await page({ ...selectedTeam("payments"), caller })).entries).toEqual([]);
+  expect((await page({ ...selectedTeam("payments", true), caller })).entries).toMatchObject([
+    {
+      message: "message-3",
+      body: "fixture body",
+      key: "payments/api/reviewer",
+      sender: { position: "position-1", generation: 1 },
+      direction: "incoming",
+    },
+  ]);
+  expect((await page(selectedTeam("payments", true))).entries).toEqual([]);
 });
