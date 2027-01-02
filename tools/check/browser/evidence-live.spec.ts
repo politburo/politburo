@@ -25,6 +25,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
   }
   const empty = await sample("inbox/live-empty");
   const filled = await sample("inbox/live-row");
+  const many = await sample("inbox/many");
   const thread = await sample("reply/live-thread");
   const additional = await sample("reply/live-arrival");
   const staging = info.outputPath("staging");
@@ -33,18 +34,30 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
   const phone = { width: 390, height: 844 };
   for (const viewport of [phone, { width: 320, height: 640 }, { width: 1366, height: 768 }])
     for (const colorScheme of ["light", "dark"] as const) {
-      const record = viewport.width !== 320;
+      // Keep every still and one full journey within the evidence budget.
+      const record = viewport === phone && colorScheme === "light";
       const context = await browser.newContext({
         baseURL,
         viewport,
         colorScheme,
         // Check both zones at double text size without changing the recorded examples.
-        ...(record ? {} : { timezoneId: colorScheme === "dark" ? "UTC" : "America/Los_Angeles" }),
+        ...(viewport.width !== 320 ? {} : { timezoneId: colorScheme === "dark" ? "UTC" : "America/Los_Angeles" }),
         serviceWorkers: "block",
         ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
       });
       const page = await context.newPage();
       const video = page.video();
+      const both = await page.evaluate(
+        ([conversation, list]) => {
+          const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
+          const doc = parse(conversation);
+          const queue = parse(list).querySelector(".mail-list");
+          if (!queue) throw new Error("Missing list");
+          doc.querySelector(".mail-list")?.replaceWith(queue);
+          return doc.documentElement.outerHTML;
+        },
+        [additional, many] as const,
+      );
       let socket: WebSocketRoute | undefined;
       let live = false;
       let prior = false;
@@ -52,7 +65,9 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       let oversized = false;
       let conversation = false;
       let arrival = false;
+      let scrolled = false;
       let arrived = false;
+      let reopening: Promise<void> | undefined;
       let failure = false;
       let revoked = false;
       let held: Promise<void> | undefined;
@@ -74,6 +89,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (url.pathname.startsWith("/assets/") || url.pathname === "/gallery.css") return route.continue();
         if (url.pathname !== "/workspaces") return route.abort();
         const action = url.searchParams.get("live");
+        if (action === "open") await reopening;
         if (action === "open" && oversized) return route.fulfill({ status: 409 });
         if (action === "open")
           return route.fulfill({
@@ -96,19 +112,30 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
               parentProof: "",
               workspace: "shop",
               form: { page: "example", revision: parent + 1, csrf: "" },
-              rows:
-                arrived && !revoked
+              rows: scrolled
+                ? Array.from({ length: 40 }, (_, i) => ({ workspace: "shop", delivery: `copy-${i}` }))
+                : arrived && !revoked
                   ? [
                       ...(arrival ? [{ workspace: "shop", delivery: "cover" }] : []),
                       { workspace: "shop", delivery: "one" },
                     ]
                   : [],
-              unread: arrived && !revoked ? (conversation && arrival ? 2 : 1) : 0,
+              unread: scrolled ? 3 : arrived && !revoked ? (conversation && arrival ? 2 : 1) : 0,
               empty: !arrived || revoked,
               warning: incomplete,
               refresh: false,
               removed: revoked,
-              fragment: conversation ? (arrival ? additional : thread) : arrived && !revoked ? filled : empty,
+              fragment: scrolled
+                ? conversation
+                  ? both
+                  : many
+                : conversation
+                  ? arrival
+                    ? additional
+                    : thread
+                  : arrived && !revoked
+                    ? filled
+                    : empty,
             },
           });
         }
@@ -129,7 +156,8 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (viewport.width === 320) return;
         if (record) await page.waitForTimeout(1300);
         const file = `live-${viewport === phone ? "" : "desktop-"}${name}-${colorScheme}.png`;
-        encodeReplyStill(await page.screenshot(), join(staging, file));
+        // Keep every full-size frame, including both sides of keyboard dismissal.
+        encodeReplyStill(await page.screenshot(), join(staging, file), 32);
         files.push(file);
       }
       try {
@@ -153,16 +181,64 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await expect(page.locator(".mail-row")).toHaveCount(1);
         await expect(status).toHaveText("Live");
         await still("arrival");
+        scrolled = true;
+        socket?.send("changed");
+        const list = page.locator(".mail-list");
+        await expect(list.locator(".mail-row")).toHaveCount(40);
+        await list.evaluate((el) => {
+          el.scrollTop = 500;
+        });
+        const place = () =>
+          list.evaluate((el) => {
+            const { left, top, width } = el.getBoundingClientRect();
+            const row = document.elementFromPoint(left + width / 2, 240)?.closest(".mail-row");
+            return {
+              top,
+              scroll: el.scrollTop,
+              id: row?.querySelector(".mail-action")?.id,
+              y: row?.getBoundingClientRect().top,
+            };
+          });
+        const anchor = await place();
+        expect(anchor.id).toBeTruthy();
+        expect(await page.locator(".mail-panes").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
+        await expect(page.locator("[data-freshness]")).toHaveText("Live");
+        expect(await page.locator(".live-state").ariaSnapshot()).toContain("Live");
+        await still("reading");
         failure = true;
         socket?.send("changed");
         await expect(status).toContainText("Not live");
         const retry = page.locator("[data-live-retry]");
         await retry.focus();
+        expect(await place()).toEqual(anchor);
         await still("stale");
         failure = false;
         await page.keyboard.press("Enter");
         await expect(status).toHaveText("Live");
+        expect(await place()).toEqual(anchor);
         await still("reconnected");
+        const reconnect = Promise.withResolvers<void>();
+        reopening = reconnect.promise;
+        await socket?.close();
+        try {
+          await expect(retry).toBeVisible();
+          await list.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          const end = await place();
+          expect(end.id).toBeTruthy();
+          const finalRow = list.locator(".mail-row").last();
+          await expect(finalRow).toBeInViewport({ ratio: 0.99 });
+          reconnect.resolve();
+          await expect(status).toHaveText("Live");
+          expect(await place()).toEqual(end);
+          await expect(finalRow).toBeInViewport({ ratio: 0.99 });
+        } finally {
+          reconnect.resolve();
+        }
+        await list.evaluate((el) => {
+          el.scrollTop = 500;
+        });
         await page.evaluate(fillWorkspace, "/example");
         await page.evaluate(() => {
           window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
@@ -170,11 +246,18 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         });
         await expect(status).toContainText("Workspace full");
         await retry.focus();
+        expect(await place()).toEqual(anchor);
+        const textBox = await status.boundingBox();
+        const action = await retry.boundingBox();
+        if (!textBox || !action) throw new Error("Missing capacity notice");
+        expect(action.x).toBeGreaterThanOrEqual(textBox.x + textBox.width);
         await still("full");
         await page.evaluate(() => document.dispatchEvent(new Event("available")));
         await page.keyboard.press("Enter");
         await expect(status).toHaveText("Live");
+        expect(await place()).toEqual(anchor);
         await still("available");
+        scrolled = false;
         incomplete = true;
         await page.reload();
         await expect(status).toContainText("Coverage incomplete");
@@ -198,6 +281,11 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           });
         await leave();
         await expect(draft).toBeHidden();
+        const strip = page.locator(".live-state");
+        await expect(status).toContainText("Checking inbox");
+        await expect(strip).toHaveCSS("clip-path", "none");
+        await expect(status).toBeInViewport();
+        expect((await strip.boundingBox())?.y).toBe(0);
         await still("suspended");
         const release = Promise.withResolvers<void>();
         held = release.promise;
@@ -208,6 +296,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           await expect(status).toHaveText("Checking inbox");
           await expect(draft).toBeFocused();
           await expect(draft).toHaveValue("Please use matte paper.");
+          expect(await page.locator(".mail-panes").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
           await still("checking");
         } finally {
           held = undefined;
@@ -226,13 +315,27 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await expect(draft).toHaveValue("Please use matte paper.");
         await page.getByText("Add a reference", { exact: true }).click();
         await draft.focus();
+        scrolled = viewport.width === 1366;
         arrival = true;
         socket?.send("changed");
         const newer = page.locator("[data-newer]");
         await expect(newer).toBeVisible();
         await still("newer");
         await page.getByText("Add a reference", { exact: true }).click();
-        await newer.click();
+        if (scrolled) {
+          await expect(list.locator(".mail-row")).toHaveCount(40);
+          await list.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          const end = await place();
+          expect(end.id).toBeTruthy();
+          await still("before-dismissal");
+          await newer.press("Enter");
+          await expect(newer).toBeHidden();
+          expect(await place()).toEqual(end);
+          await expect(list.locator(".mail-row").last()).toBeInViewport({ ratio: 0.99 });
+          await still("after-dismissal");
+        } else await newer.click();
         await expect(page.locator(".mail-detail")).toContainText("The cover is ready");
         await expect(draft).toHaveValue("Please use matte paper.");
         const latest = page.locator(".mail-detail time").last();
@@ -253,6 +356,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           el.scrollTop = el.scrollHeight;
         });
         await still("following");
+        scrolled = false;
         revoked = true;
         socket?.send("changed");
         await expect(page.locator(".mail-row")).toHaveCount(0);
@@ -264,6 +368,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         });
         const fallback = page.getByRole("link", { name: "Reload inbox" });
         await expect(fallback).toBeVisible();
+        expect((await strip.boundingBox())?.y).toBe(0);
         await fallback.focus();
         await still("fallback");
       } finally {
@@ -271,14 +376,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        const name =
-          viewport === phone
-            ? colorScheme === "light"
-              ? "live"
-              : "live-dark"
-            : colorScheme === "light"
-              ? "live-wide"
-              : "live-wide-dark";
+        const name = "live";
         await video.saveAs(info.outputPath(`${name}.webm`));
         encodeJourney(info.outputPath(`${name}.webm`), staging, name);
         files.push(`${name}.webm`, `${name}.gif`);

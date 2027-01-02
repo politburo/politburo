@@ -92,7 +92,7 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
 
 // Each reply still gets its own palette. Keep the full viewport, focus
 // indicators and text size while leaving room for the complete recordings.
-export function encodeReplyStill(image: Buffer, path: string): void {
+export function encodeReplyStill(image: Buffer, path: string, colors: 32 | 128 = 128): void {
   execFileSync(
     "ffmpeg",
     [
@@ -101,7 +101,7 @@ export function encodeReplyStill(image: Buffer, path: string): void {
       "-i",
       "pipe:0",
       "-filter_complex",
-      "split[a][b];[a]palettegen=max_colors=128:reserve_transparent=0[p];[b][p]paletteuse=dither=none",
+      `split[a][b];[a]palettegen=max_colors=${colors}:reserve_transparent=0[p];[b][p]paletteuse=dither=none`,
       "-pix_fmt",
       "pal8",
       "-compression_level",
