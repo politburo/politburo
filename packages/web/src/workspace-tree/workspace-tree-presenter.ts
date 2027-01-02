@@ -8,6 +8,7 @@ import { type TreeQuery, treePath, withMePath } from "./query.ts";
 export type TreeView = TreeQuery & {
   send?: TreeSend | undefined;
   tree: WorkspaceTree & { conversation?: BrowserConversation };
+  person: string;
   workspace: string;
 };
 function time(value: number) {
@@ -196,8 +197,9 @@ export function presentTree(view: TreeView): TreeModel {
   return {
     thread: conversation,
     all: withMePath(workspace, {}),
+    person: visibleLine(view.person),
     workspace: visibleLine(workspace),
-    at: time(tree.at),
+    at: new Date(tree.at).toISOString(),
     closed: tree.closedAt === undefined ? undefined : time(tree.closedAt),
     inbox: inboxPath({ workspace, before: new Map() }),
     back: conversation ? `${treePath(workspace)}#${anchor}` : treePath(workspace),

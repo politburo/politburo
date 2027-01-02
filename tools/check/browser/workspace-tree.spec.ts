@@ -60,9 +60,31 @@ for (const enabled of [true, false])
       const styled = () => expect(page.locator("body")).toHaveCSS("font-size", "32px");
       await page.goto(`${origin}/workspaces?workspace=${workspace}`);
       await styled();
-      await page.getByText("Teams", { exact: true }).click();
+      await page.getByRole("link", { name: "Menu", exact: true }).click();
       await page.getByRole("link", { name: workspace, exact: true }).click();
       const list = page.locator(".workspace-tree nav");
+      await expect(list).toBeVisible();
+      await page.getByRole("link", { name: "Close menu" }).click();
+      await expect(page).toHaveURL(`${origin}/workspaces?workspace=${workspace}`);
+      await expect(page.locator(".mail-list")).toBeVisible();
+      await page.getByRole("link", { name: "Menu", exact: true }).click();
+      // Hold the first module until a plain link has already taken us away.
+      async function holdModule() {
+        const requested = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        await page.route(
+          "**/assets/*.js",
+          async (route) => {
+            requested.resolve();
+            await gate.promise;
+            await route.continue();
+          },
+          { times: 1 },
+        );
+        return { requested: requested.promise, release: gate.resolve };
+      }
+      const first = enabled && (await holdModule());
+      await page.getByRole("link", { name: workspace, exact: true }).click();
       await expect(list).toBeVisible();
       await styled();
       await expect(list.getByText("Group · editors")).toBeVisible();
@@ -81,7 +103,29 @@ for (const enabled of [true, false])
           .toBe(true);
       };
       await fits();
+      if (first) {
+        const openEarly = async (held: Awaited<ReturnType<typeof holdModule>>) => {
+          await held.requested;
+          const early = links.nth(39);
+          await early.focus();
+          await page.keyboard.press("Enter");
+          await expect(page.locator("#position-detail")).toBeVisible();
+          held.release();
+          await page.goBack();
+          await expect(early).toBeFocused();
+        };
+        await openEarly(first);
+        // A previous enhanced visit left a different row in this history entry.
+        await links.nth(20).click();
+        await expect(page.locator("#position-detail")).toBeVisible();
+        await page.waitForLoadState("load");
+        const second = await holdModule();
+        await page.goBack({ waitUntil: "commit" });
+        await openEarly(second);
+      }
       for (const i of [39, 40]) {
+        // Plain links work immediately. Remembering the row for Back needs the tree module.
+        if (enabled) await page.waitForLoadState("load");
         if (i === 40) await retired.click();
         const row = links.nth(i);
         await row.focus();
@@ -124,6 +168,7 @@ for (const enabled of [true, false])
         await fits();
         await expect(page.locator("#position-detail")).toBeVisible();
         await page.setViewportSize({ width: 1366, height: 768 });
+        await page.waitForLoadState("load");
         await team.locator("summary").click();
         await expect(current).toBeHidden();
         await page.setViewportSize({ width: 320, height: 760 });

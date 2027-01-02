@@ -1,5 +1,6 @@
 import type { Secret } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
+import { Menu } from "./frame.tsx";
 import { type MailProps, Message } from "./mail.tsx";
 import { Reply, type ReplyView } from "./reply.tsx";
 
@@ -72,6 +73,7 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
   return (
     <div class="thread">
       <header class="thread-bar">
+        <Menu detail />
         <a class="mail-back" href={back} aria-label="Back to inbox">
           Back
         </a>

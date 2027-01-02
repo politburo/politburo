@@ -1,7 +1,8 @@
 import { Secret } from "@politburo/core";
 import type { Hono } from "hono";
 import { type WebHost, webApp } from "../app/web-app.ts";
-import { Gallery } from "../design-system/gallery.tsx";
+import { FrameGallery, Gallery } from "../design-system/gallery.tsx";
+import { presentInbox } from "../inbox/inbox-presenter.ts";
 import { inboxPage, recoveryPage, reloadInboxPage } from "../inbox/inbox-route.tsx";
 import { inboxPath } from "../inbox/query.ts";
 import { passkeysPage } from "../passkeys/passkeys-route.tsx";
@@ -25,6 +26,12 @@ const samples: Record<string, SignIn> = {
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
+  const clock = new Date("2027-01-02T12:00:00Z");
+  app.get("/gallery/frame", (context) =>
+    context.html(
+      `<!doctype html>${<FrameGallery assets={{ ...host.assetPaths, turbo: host.assetPaths.inbox ?? host.assetPaths.turbo }} model={presentInbox(sampleInbox("selected"), clock)} />}`,
+    ),
+  );
   app.get("/gallery/teams", (context) => {
     const params = new URL(context.req.url).searchParams;
     params.set("workspace", "shop");
@@ -42,6 +49,7 @@ export function galleryApp(host: WebHost): Hono {
           ...(context.req.query("closed") ? { closedAt: sampleTree.at } : {}),
           ...(conversation ? { conversation } : {}),
         },
+        person: "viewer",
         workspace: "shop",
         send: sampleSend(query, example),
         ...query,
@@ -99,7 +107,7 @@ export function galleryApp(host: WebHost): Hono {
     app.get(`/gallery/sample/${name}`, () => signInPage(state, host.assetPaths));
   }
   for (const state of inboxSamples) {
-    app.get(`/gallery/inbox/${state}`, () => inboxPage(sampleInbox(state), host.assetPaths));
+    app.get(`/gallery/inbox/${state}`, () => inboxPage(sampleInbox(state), host.assetPaths, clock));
   }
   return app;
 }

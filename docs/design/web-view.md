@@ -150,7 +150,7 @@ Adding 10,000 completed copies to the busy mailbox left both counts unchanged. T
 
 ### Opening the team page
 
-In the inbox, open **Teams** and choose a workspace that answered. An empty, complete inbox says “No mail yet” on its first unfiltered page. Filters and older pages say “No matching mail”. Incomplete coverage keeps its warning. A workspace that failed to answer offers no team link.
+Choose a workspace that answered from the inbox sidebar. On a phone open **Menu** first. An empty, complete inbox says “No mail yet” on its first unfiltered page. Filters and older pages say “No matching mail”. Incomplete coverage keeps its warning. A workspace that failed to answer offers no team link.
 
 The [team page](../decisions/637-tree-page.md) at `/workspaces/tree?workspace=…` reads one workspace. The Worker asks the directory for the current person and passes that person to the named workspace. The tree alone needs neither the workspace list nor a conversation read. The workspace checks that a topology was applied, opens storage and runs the [tree read](#reading-one-workspace-tree). If the viewer loses the last grant, return to the inbox without rendering workspace data. The page shows its read time. Choose **Refresh** to read again.
 
@@ -249,6 +249,44 @@ A role's colour, `--role`, is one of eight, chosen by the role's place in a fixe
 **Spacing and radius.** A control is 34px high, 40 to 44px on a phone, with a radius of 10px; a button with words is a pill of radius 17px. A bubble has a radius of 19px and 6px at the corner by its sender, a card 14px and a dialog 20px. An avatar is a circle, 28px by default and 22, 36 or 52px where it is smaller or larger, its initials at 0.38 of its size; its status dot is 10px with a ring of the ground behind it. An icon is drawn in lines, 16px, with a stroke of 1.6 and round ends and joins, in the colour of its text.
 
 **A message's body** is shown by the rule for `.body`: `white-space: pre-wrap; overflow-wrap: anywhere`, which keeps the newlines and tabs the [Body component](../../packages/web/src/design-system/text.tsx) keeps, and breaks a long word rather than the page.
+
+### How the signed-in pages fit together
+
+Keep the team and the mail in one frame. The sidebar tells the reader where they are. The main area shows the inbox or what they chose in the tree. Each pane scrolls independently. Keep the heading and writing controls within reach while the messages scroll.
+
+| Available width | Inbox | Team or position |
+| --- | --- | --- |
+| Above 1000px | A 286px sidebar, a list 290 to 350px wide and the conversation in the space left over | The sidebar and a conversation using the rest of the window |
+| 761 to 1000px | The sidebar and either the list or the conversation. Back returns to the list | The sidebar and the conversation |
+| Up to 760px | One pane. The menu button at the top left opens the sidebar across the screen | The same menu and one conversation |
+
+Move to fewer panes sooner if larger text needs the room. Resizing never chooses a message. Keep the current selection, draft and place in each pane. Closing the phone menu returns focus to its opener. Back returns to the row the reader left, with its branch open.
+
+**Sidebar.** On the sidebar ground, put the mark and Politburo first, then Inbox with the reader’s unread count in blue, then Find and the scrolling tree. Keep the reader’s initial and name, the freshness of the view and Help at the foot. Say Live only while the view is live. Distinguish a partial count from a total. Opening another message does not reread the tree. Ask a workspace only when its branch opens or it supplies the current page. Leave quiet pages and folded, unused workspaces asleep.
+
+**Tree.** A chevron opens or closes a branch. Choosing the name opens With me in that scope. Keep these separate keyboard targets. Use a square initial for a workspace and a round 22px initial for a position, in its role colour when known. Show the group name and places taken even at zero. Keep group selection for its own step. Tint the selected row. Allow 32px per row and 44px on phones, growing for wrapped names. Keep the full name available without hover.
+
+Use the status dot beside the initial. Give it a text equivalent that distinguishes listening from presence, and make the meaning available without relying on colour. Pair the upward arrow with May direct and name the recipients in details. Reserve the trailing edge for one signal. Show waiting time with a warning clock when mail is waiting, otherwise a blue count for the reader or a quiet unread count for others. Keep the affected names available on a folded branch. Keep retired positions together under their topology.
+
+**Inbox.** In the list put Inbox in 22px type above a segmented choice of To deal with and Done. Offer only views the reader can open. Add Sent when sent mail can be read across workspaces. Keep filters in the tree or behind one labelled button. Explain incomplete coverage when it affects the view.
+
+Make each row one target. A 36px avatar with a status dot sits beside three lines. The first gives the sender in the role colour, a quiet path, then the time and the blue New dot at the far end. Use the strongest weight for the first line of the message and quiet text for the next. Keep the full text in the conversation.
+
+**Conversation.** Give the header at least 60px. Put the 36px avatar and dot beside the name, with its path in quieter text before it. Underneath, give the listening state and when the session was last heard. Put Mark done at the right when it applies to the chosen message. The information button opens details including generation, identifiers and separate last asked and last heard times. Use a 380px panel from the right or a sheet from below on a phone. Offer the other conversation scopes only when they exist and the reader may use them.
+
+Centre the exchange in at most 820px. Open at the newest end and preserve the visible message when older mail arrives above it. Separate days in quiet type. Above incoming text show the sender in the role colour and the time. Under the reader’s own message show who it went to, when and what happened. Group consecutive bubbles from one sender more closely and use one avatar. Distinguish the chosen message with a quiet marker, keeping the keyboard focus ring distinct. Keep message details reachable without repeating a text link under every bubble.
+
+**Writing.** Use one card with 22px corners below the conversation for both new messages and replies. Lead with the recipient, a removable reference when present and a small Inform or Ask for work control. Below that, let the field grow beside a round Send button. Keep Send quiet while the field is empty. Wrap the controls before they overlap.
+
+Without script, the phone sidebar is its own page. Use links for navigation, labelled radio buttons for choices and an address for details. Keep the same mail and receipt rules in every layout.
+
+At 1366px, the inbox gives the list 350px and the conversation 730px. A team or position gets 1080px. At 900px, the one main pane gets 614px. At 390px the menu replaces the pane, with Close at the top right and Back at the upper left of the opened conversation.
+
+Use a 24px mark with 9px before the name. Place Find beside the available filter and give the tree 8px on each side. The workspace initial fits a 22px tile with 7px corners. The tree scrolls between the controls and the reader’s row, with Help at the far end of that row. Leave out a settled zero count.
+
+Use 24px for the list heading on a phone. Keep the conversation heading the full width of its pane with an 11px gap between items. Only the messages and the writing card have the 820px limit. An opened inbox message leads with its title, then sender and path below, with Mark done on the right. For a position use the quiet path and name, then the listening state and last heard time below, with information on the right. Omit unavailable activity. Give the details sheet up to 86% of the phone’s height. When the scope choice is available, place it beside the title on a wide screen and below it on a phone.
+
+[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. Find is a gallery preview. Tree search, new rows and details, the list choices, conversation layout and writing card follow in later parts.
 
 ### Checks that enforce the layers
 

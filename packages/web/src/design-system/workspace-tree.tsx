@@ -1,5 +1,6 @@
 import { standingInvitePattern } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
+import { Menu, Sidebar } from "./frame.tsx";
 
 import { type MailProps, Message } from "./mail.tsx";
 
@@ -59,6 +60,7 @@ export type Branch = {
 export type TreeModel = {
   thread: Thread | undefined;
   all: string;
+  person: string;
   workspace: string;
   at: string;
   closed: string | undefined;
@@ -295,46 +297,54 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
 export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
   return (
     <div
-      class="workspace-tree"
+      class="workspace-tree frame"
       data-controller="tree"
       data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned"
       data-turbo="false"
       data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
     >
-      <header>
-        <a href={m.inbox}>Inbox</a>
-        <h1>Teams · {m.workspace}</h1>
-        <a href={m.refresh} data-tree-refresh="">
-          Refresh
-        </a>
-        <p>As of {m.at}</p>
-        {m.closed && <p class="tree-warning">Workspace closed {m.closed}</p>}
-        {m.missing && <p role="status">{m.missing}</p>}
-      </header>
-      <nav aria-label="Teams" tabindex={-1}>
-        <a class="tree-skip" href="#position-detail">
-          Skip to details
-        </a>
-        <a
-          id="workspace-history"
-          class="tree-scope"
-          aria-current={m.thread?.branch === "" ? "page" : undefined}
-          href={m.all}
-        >
-          With me · {m.workspace}
-        </a>
-        <ul>
-          {m.branches.map((branch) => (
-            <Section key={branch.id} branch={branch} active={m.selected ? undefined : m.thread?.branch} />
-          ))}
-        </ul>
-      </nav>
+      <Sidebar inbox={m.inbox} person={m.person} updated={m.at} home={!m.selected && !m.thread}>
+        <nav aria-label="Teams" tabindex={-1}>
+          <header class="tree-heading">
+            <h1>Teams · {m.workspace}</h1>
+            {!m.selected && !m.thread && (
+              <a href={m.refresh} data-tree-refresh="">
+                Refresh
+              </a>
+            )}
+            {m.closed && <p class="tree-warning">Workspace closed {m.closed}</p>}
+            {m.missing && <p role="status">{m.missing}</p>}
+          </header>
+          <a class="tree-skip" href="#position-detail">
+            Skip to details
+          </a>
+          <a
+            id="workspace-history"
+            class="tree-scope"
+            aria-current={m.thread?.branch === "" ? "page" : undefined}
+            href={m.all}
+          >
+            With me · {m.workspace}
+          </a>
+          <ul>
+            {m.branches.map((branch) => (
+              <Section key={branch.id} branch={branch} active={m.selected ? undefined : m.thread?.branch} />
+            ))}
+          </ul>
+        </nav>
+      </Sidebar>
       <section id="position-detail" aria-label={m.thread ? "With me" : "Position details"} tabindex={-1}>
         {m.selected || m.thread ? (
           <>
-            <a class="tree-back" href={m.back}>
-              Back to teams
-            </a>
+            <div class="tree-actions">
+              <Menu />
+              <a class="tree-back" href={m.back}>
+                Back to teams
+              </a>
+              <a href={m.refresh} data-tree-refresh="">
+                Refresh
+              </a>
+            </div>
             {m.thread ? <History thread={m.thread} row={m.selected} /> : m.selected && <Detail row={m.selected} />}
           </>
         ) : (

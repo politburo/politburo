@@ -77,7 +77,10 @@ const tree: WorkspaceTree = {
   ],
 };
 const page = (selection?: string) =>
-  treePage({ tree, workspace: "studio", selection }, { stylesheet: "/theme", turbo: "/tree.js" }).text();
+  treePage(
+    { tree, person: "viewer", workspace: "studio", selection },
+    { stylesheet: "/theme", turbo: "/tree.js" },
+  ).text();
 it("links to each id and keeps empty groups, independent contact states and both reasons", async () => {
   const html = await page("new");
   for (const value of [
@@ -146,7 +149,7 @@ it("retains both Older boundaries and the team choice, resetting history on a ch
     older,
     searchedThrough: checked(instant(20000)),
   };
-  const view = { ...query, workspace: "studio", tree: { ...tree, conversation } };
+  const view = { ...query, person: "viewer", workspace: "studio", tree: { ...tree, conversation } };
   const model = presentTree(view);
   expect(model.thread?.empty).toBe(
     "None of the messages searched so far were with this team. Searched back to 1970-01-01 00:00:20 UTC.",
@@ -190,6 +193,7 @@ it("keeps results and check-only recovery on a retired position without offering
   };
   const view = {
     ...query,
+    person: "viewer",
     workspace: "studio",
     tree: { ...tree, conversation: { admissionTopology: doc.topology, entries: [] } },
   };

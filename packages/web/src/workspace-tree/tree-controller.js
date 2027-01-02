@@ -7,7 +7,7 @@ class TreeController extends Controller {
     this.list = this.element.querySelector("nav");
     this.selected = this.list.querySelector("[aria-current]");
     this.branches = [...this.list.querySelectorAll("details")];
-    this.phone = matchMedia("(max-width: 700px)");
+    this.phone = matchMedia("(max-width: 760px)");
     this.key = "politburo:tree";
     this.earlierSends();
     // The reply controller marks corrections and pending checks during connect.
@@ -88,7 +88,16 @@ class TreeController extends Controller {
       // Browser restoration still works with storage disabled.
     }
   }
+  earlyReturn() {
+    // A plain link can open before remember attaches. On Back, match only an
+    // adjacent detail that is still linked from this freshly rendered list.
+    const activation = window.navigation?.activation;
+    if (activation?.navigationType !== "traverse" || activation.from?.index !== activation.entry.index + 1) return;
+    return [...this.list.querySelectorAll(".position-link")].find((link) => link.href === activation.from.url);
+  }
   restore() {
+    // Capture before replaceState. An early Enter leaves the previous visit’s row saved.
+    const adjacent = !this.selected && !location.hash ? this.earlyReturn() : undefined;
     let saved = history.state?.tree;
     try {
       const incoming = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
@@ -107,13 +116,14 @@ class TreeController extends Controller {
     }
     const prior = saved?.row && document.getElementById(saved.row);
     const anchor = document.getElementById(location.hash.slice(1));
-    const target = this.selected ?? prior ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined);
+    const target =
+      this.selected ?? adjacent ?? prior ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined);
     if (target) {
       for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
         branch.open = true;
     }
     if (this.element.querySelector(".composer[data-focus]") || hasFocusChoice()) return;
-    if (this.selected && this.phone.matches) {
+    if (this.selected && this.phone.matches && location.hash !== "#sidebar") {
       document.getElementById("position-detail").focus({ preventScroll: true });
       return;
     }

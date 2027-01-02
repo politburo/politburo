@@ -32,6 +32,8 @@ Before marking a page change ready, put a **Shown working** section in the pull 
 - Record the whole journey at reading speed. If the page works without script, show that too or name the test that covers it. Record only fixed examples in an isolated browser. Never put a real name, cookie, sign-in value or invite in a frame, path, trace or log. Inspect every file before sharing it. Treat the files as public even after the pull request closes.
 - In second review, open the pictures and watch the journey. Report which states and commit you checked and which test covers any omitted sign-in transition or no-script path. Missing, unreadable or stale evidence blocks review.
 
+- Before marking any page change ready, have the designer compare the page with the approved [arrangement](design/web-view.md#how-the-signed-in-pages-fit-together) at 390 × 844, 900 × 768 and 1366 × 768 in light and dark. Record the verdict on the pull request with the head commit, any deviations and the lead’s ruling where needed. After a push, repeat the comparison for changed states. This is in addition to the evidence and second review above.
+
 ### Make the sign-in example
 
 Install FFmpeg with GIF support and the [Playwright browser](design/web-view.md#checks-that-enforce-the-layers). After the frozen install, run the following from the repository root.

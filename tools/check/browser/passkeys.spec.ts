@@ -18,7 +18,8 @@ async function openSettings(page: Page, token = owner) {
   }
   await page.getByRole("button", { name: "Continue" }).click();
   await expect.poll(() => page.url() === `${web}/workspaces`).toBe(true);
-  await page.getByText("Help", { exact: true }).click();
+  if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
+  await page.getByLabel("Help", { exact: true }).click();
   await page.getByRole("link", { name: "Manage passkeys" }).click();
   await expect.poll(() => page.url() === `${web}/passkeys`).toBe(true);
   await expect(page.getByRole("heading", { name: "Manage passkeys" })).toBeVisible();
@@ -95,7 +96,8 @@ for (const person of [false, true]) {
       await enter.click();
       await expect.poll(() => page.url() === `${web}/workspaces`).toBe(true);
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
-      await page.getByText("Help", { exact: true }).click();
+      if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
+      await page.getByLabel("Help", { exact: true }).click();
       await expect(page.getByText(`Signed in as ${account.person}`)).toBeVisible();
       await page.getByRole("link", { name: "Manage passkeys" }).click();
       await expect(page.getByText(name, { exact: true })).toBeVisible();

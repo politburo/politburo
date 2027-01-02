@@ -7,8 +7,8 @@ import { type InboxView, presentInbox } from "./inbox-presenter.ts";
 export function inboxFragment(view: InboxView): string {
   return String(<InboxList model={presentInbox(view, new Date())} />);
 }
-export function inboxPage(view: InboxView, assets: AssetPaths): Response {
-  const model = presentInbox(view, new Date());
+export function inboxPage(view: InboxView, assets: AssetPaths, now: Date = new Date()): Response {
+  const model = presentInbox(view, now);
   const page = (
     <Document
       disableSnapshots

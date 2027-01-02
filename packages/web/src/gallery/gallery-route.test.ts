@@ -51,6 +51,17 @@ describe("the development gallery", () => {
     },
   );
 
+  it("reserves Find for the frame preview until tree search works", async () => {
+    const path = "/gallery/frame";
+    const response = await galleryApp(HOST).request(path);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('id="sidebar"');
+    expect(html).toContain('aria-label="Find (preview)" disabled');
+    expect((await webApp(HOST).request(path)).status).toBe(404);
+    expect(await (await galleryApp(HOST).request("/gallery/inbox/selected")).text()).not.toContain("Find (preview)");
+  });
+
   it("serves fixed examples read-only", async () => {
     const app = galleryApp(HOST);
     expect((await app.request("/gallery/unknown")).status).toBe(404);

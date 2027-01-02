@@ -106,7 +106,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             await expect(returned.locator("button, a")).toHaveCount(0);
           }
           if (state === "returned") {
-            await expect(page.locator(".mail-detail header")).toContainText("You → app/dispatch");
+            await expect(page.locator(".mail-detail article header")).toContainText("You → app/dispatch");
             await expect(page.locator(".mail-detail .mail-avatar")).toHaveText("Y");
           }
           if (state === "many") await expect(page.locator("time").first()).toContainText("UTC");
@@ -169,7 +169,8 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (state === "many-selected" && viewport.width === 1366)
             await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
           if (state === "reader") {
-            await page.getByText("Help", { exact: true }).click();
+            if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
+            await page.getByLabel("Help", { exact: true }).click();
             await expect(page.locator(".mail-help")).not.toContainText("Older workspaces");
           }
           await capture(state);
@@ -183,7 +184,8 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             await capture("details");
           }
           if (state === "empty") {
-            await page.getByText("Help", { exact: true }).click();
+            if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
+            await page.getByLabel("Help", { exact: true }).click();
             await expect(page.locator(".mail-help")).toContainText("Older workspaces");
             await capture("help");
           }

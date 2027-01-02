@@ -99,5 +99,8 @@ export async function renderTree(request: Request, directory: Directory): Promis
           unconfirmed: !!sent && !report,
         }
       : undefined;
-  return treePage({ workspace: workspace.value, tree, ...query, send }, { ...assets, turbo: BUNDLED_ASSETS.tree.path });
+  return treePage(
+    { person: session.person, workspace: workspace.value, tree, ...query, send },
+    { ...assets, turbo: BUNDLED_ASSETS.tree.path },
+  );
 }

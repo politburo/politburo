@@ -1021,7 +1021,9 @@ it("names hinted failures, discards refused answers and only warns the owner in 
   expect(html).toContain("Unconfirmed · unchecked-name");
   expect(html).not.toContain("private-name");
   expect(html).not.toContain("Known workspaces");
-  expect(html.split("<summary>Help</summary>")[1]?.split("</details>")[0]).toContain("Older workspaces");
+  const help = html.split('<details class="mail-help">')[1]?.split("</details>")[0];
+  expect(help).toContain('<summary aria-label="Help">');
+  expect(help).toContain("Older workspaces");
   const filtered = await read("?workspace=known&topology=original");
   expect(offline).toHaveBeenCalledTimes(1);
   expect(filtered).toContain("1 unread · Known workspaces");
