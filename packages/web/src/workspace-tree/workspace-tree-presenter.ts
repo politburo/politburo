@@ -174,6 +174,12 @@ export function presentTree(view: TreeView): TreeModel {
     if (found) selected = position(view, t, found);
   }
   const conversation = thread(view, selected);
+  // Back is usable before the controller starts, including on Older pages.
+  const anchor = selected
+    ? `position-${selected.id}`
+    : conversation?.branch
+      ? `scope-${conversation.branch}`
+      : "workspace-history";
   return {
     thread: conversation,
     all: withMePath(workspace, {}),
@@ -181,7 +187,7 @@ export function presentTree(view: TreeView): TreeModel {
     at: time(tree.at),
     closed: tree.closedAt === undefined ? undefined : time(tree.closedAt),
     inbox: inboxPath({ workspace, before: new Map() }),
-    back: treePath(workspace),
+    back: conversation ? `${treePath(workspace)}#${anchor}` : treePath(workspace),
     refresh:
       conversation && view.scope ? withMePath(workspace, view.scope, view.before) : treePath(workspace, selected?.id),
     missing:

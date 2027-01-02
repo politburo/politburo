@@ -129,6 +129,7 @@ for (const enabled of [true, false]) {
       await page.locator(`#position-${position}`).click();
       await page.locator("#position-detail").getByText("With me", { exact: true }).click();
       await expect(messages).toHaveText(["First copy", "Replacement copy", "Answer to lead"]);
+      if (enabled) await expect(page.locator(`#position-${position}`)).toBeFocused();
       await page.setViewportSize({ width: 320, height: 640 });
       await expect(pane).toContainText(position);
       await expect(pane.locator("article strong").filter({ hasText: "New" })).toHaveCount(2);
@@ -151,9 +152,48 @@ for (const enabled of [true, false]) {
       const bounds = new URL(href ?? "", origin).searchParams.get("history")?.split(":");
       expect(Number(bounds?.[1])).toBeGreaterThan(0);
       expect(Number(bounds?.[2])).toBeGreaterThan(0);
-      await older.click();
+      if (enabled) {
+        // A reader may follow Back before the module has had a chance
+        // to transfer focus or save a return row.
+        let release = () => {};
+        const ready = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let requested = false;
+        await page.route(
+          "**/assets/tree-*.js",
+          async (route) => {
+            requested = true;
+            await ready;
+            await route.continue();
+          },
+          { times: 1 },
+        );
+        try {
+          await older.click({ noWaitAfter: true });
+          await expect.poll(() => requested).toBe(true);
+          await expect(messages).toHaveCount(4);
+          await expect(page.locator("#position-detail")).not.toBeFocused();
+          await page.getByText("Back to teams").click({ noWaitAfter: true });
+          await expect(team).toBeFocused();
+        } finally {
+          release();
+        }
+        await team.click();
+        await pane.getByText("Include subteams").click();
+        await page.route(
+          "**/assets/tree-*.js",
+          async (route) => {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            await route.continue();
+          },
+          { times: 1 },
+        );
+      }
+      await older.click({ noWaitAfter: true });
       await expect(messages).toHaveText(["First copy", "Unrelated copy", "Replacement copy", "Answer to lead"]);
       await expect(pane.getByText("Exclude subteams")).toBeVisible();
+      if (enabled) await expect(page.locator("#position-detail")).toBeFocused();
       await page.getByText("Back to teams").click();
       if (enabled) await expect(team).toBeFocused();
       await team.click();

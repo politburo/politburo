@@ -47,13 +47,13 @@ async function team(topology = "build") {
   const first = await bind(topology);
   const session = { authorization: `Bearer ${first.token}` };
   resultOf(await world.post("bind_role", { ...role, topology, commandId: `bind-${topology}` }, owner));
-  const incoming = async (id: string) =>
+  const incoming = async (id: string, now = 10_000) =>
     sentAnswer.parse(
       resultOf(
         await world.post(
           "send",
           { commandId: id, topology, to: { kind: "person_role", role: "admin" }, kind: "inform", body: id },
-          session,
+          { ...session, now },
         ),
       ),
     );
@@ -404,6 +404,38 @@ it.each([498, 499])(
     }
   },
 );
+
+it("stops at the last incoming miss before a buffered outgoing match", async () => {
+  const { incoming, outgoing, spare } = await team();
+  await outgoing("match", { kind: "position", position: spare });
+  await incoming("miss", 11_000);
+  // Repeat the nonmatching delivery and its creation record. The original
+  // copy, not the older matching send, ends the fifth batch.
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<499)
+      INSERT INTO events (stream_kind,stream_id,stream_version,type,v,asserted_by,occurred_at,recorded_at,command_id,payload)
+      SELECT stream_kind,'copy-'||i,1,type,v,asserted_by,occurred_at+i,recorded_at+i,'copy-'||i,payload
+      FROM events CROSS JOIN n WHERE sequence=(SELECT MAX(sequence) FROM inbox)`,
+        [],
+      );
+      await tx.exec(
+        `INSERT INTO inbox(sequence,delivery_id,mailbox,message_id,recipient,sender,kind,body_bytes,created_at,state,relied,sender_mailbox,sender_generation)
+      SELECT e.sequence,e.stream_id,b.mailbox,b.message_id,b.recipient,b.sender,b.kind,b.body_bytes,e.occurred_at,b.state,b.relied,b.sender_mailbox,b.sender_generation
+      FROM events e CROSS JOIN inbox b WHERE e.stream_kind='delivery' AND e.stream_id LIKE 'copy-%'
+      AND b.sequence=(SELECT MAX(sequence) FROM inbox)`,
+        [],
+      );
+    }),
+  );
+  const request = { ...scope, position: made(positionId(spare)) };
+  const first = await page(request);
+  expect(first.entries).toEqual([]);
+  expect(first.searchedThrough).toBe(11_000);
+  if (!first.older) throw new Error("Missing incoming frontier");
+  expect((await page({ ...request, before: first.older })).entries.map((e) => e.body)).toEqual(["match"]);
+});
 
 it("limits materialized messages and bodies to 50, even for a larger request", async () => {
   const { incoming } = await team();

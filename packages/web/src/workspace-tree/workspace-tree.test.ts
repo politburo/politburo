@@ -156,7 +156,7 @@ it("retains both Older boundaries and the team choice, resetting history on a ch
   const previous = presentTree({ ...view, ...next });
   expect(previous.thread?.latest).toBe(`/workspaces/tree?${params}`);
   expect(previous.refresh).toBe(model.thread?.older);
-  expect(previous.back).toBe("/workspaces/tree?workspace=studio");
+  expect(previous.back).toBe("/workspaces/tree?workspace=studio#scope-build/app");
   expect(previous.thread?.toggle?.href).toBe("/workspaces/tree?workspace=studio&with=me&topology=build&team=app");
   const html = await treePage(view, { stylesheet: "/theme", turbo: "/tree.js" }).text();
   expect(html).not.toMatch(/No messages|<form|<textarea/);
