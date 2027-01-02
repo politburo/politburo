@@ -87,6 +87,13 @@ it("reads only the selected workspace and checks the current grant on every refr
     expect(called).toHaveBeenCalledTimes(2);
     const link = /position=([A-Za-z0-9_-]+)/.exec(html)?.[1];
     if (!link) throw new Error("No position link");
+    for (const suffix of [`&position=${link}`, `&with=me&topology=design&position=${link}`]) {
+      cursors.length = 0;
+      const selected = await visit(path + suffix, { headers });
+      expect(selected.status).toBe(200);
+      await selected.text();
+      expect(totals()).toEqual([12, 72, 0]);
+    }
     const withMe = `${path}&with=me&topology=design&team=printing`;
     const thread = await visit(withMe, { headers });
     expect(await thread.text()).toContain("No messages with this team.");
@@ -102,7 +109,7 @@ it("reads only the selected workspace and checks the current grant on every refr
     expect(refreshed.headers.get("location")).toBe("/workspaces");
     expect(await refreshed.text()).toBe("");
     expect((await visit(withMe, { headers })).status).toBe(303);
-    expect(called).toHaveBeenCalledTimes(9);
+    expect(called).toHaveBeenCalledTimes(11);
   } finally {
     called.mockRestore();
   }
