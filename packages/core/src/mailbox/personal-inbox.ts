@@ -9,7 +9,7 @@ import {
   personalRows,
   type ReturnEntry,
 } from "../inbox/inbox.ts";
-import { pageContacts, presenceOf } from "../last-heard/last-heard.ts";
+import { listeningOf, pageContacts } from "../last-heard/last-heard.ts";
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import { load } from "../model/model.ts";
@@ -32,7 +32,7 @@ export type PersonalInboxRead = {
   readonly workspace: string;
   readonly topology?: TopologyName;
   readonly segment?: PersonalSegment;
-  /** Trusted read time from the workspace. Omit to skip sender presence. */
+  /** Trusted read time from the workspace. Omit to skip sender listening status. */
   readonly now?: Instant;
   readonly before?: PersonalCursor;
   readonly limit?: number;
@@ -43,8 +43,8 @@ export type PersonalMail = MailPosition & {
   readonly workspace: string;
   readonly topology: TopologyName;
   readonly body: string;
-  /** Current holder of the recorded position, independent of the sending generation. */
-  readonly currentSenderPresent?: boolean;
+  /** Whether the current holder is listening at the recorded position, independent of the sending generation. */
+  readonly currentSenderListening?: boolean;
 } & (
     | Omit<InboxEntry, "cursor">
     | (Omit<ReturnEntry, "cursor"> & {
@@ -107,7 +107,7 @@ export async function readPersonalInbox(
     return ok({
       admissionTopology: admitted,
       ...closed,
-      entries: await withPresence(tx, entries, visibleSenders, request.now),
+      entries: await withListening(tx, entries, visibleSenders, request.now),
       more: rows.length > limit,
       unread,
     });
@@ -116,7 +116,7 @@ export async function readPersonalInbox(
 
 // Only the displayed, authorised positions enter the batch. A missing or
 // replaced contact says nothing about the current holder.
-async function withPresence(
+async function withListening(
   tx: StorageTransaction,
   entries: readonly PersonalMail[],
   visible: ReadonlyMap<PositionId, number>,
@@ -130,7 +130,7 @@ async function withPresence(
     const heard = contacts.get(id);
     const generation = visible.get(id);
     if (!heard || heard.generation !== generation) return entry;
-    return { ...entry, currentSenderPresent: presenceOf({ generation, heard, now }).present };
+    return { ...entry, currentSenderListening: listeningOf({ generation, heard, now }).listening };
   });
 }
 
