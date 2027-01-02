@@ -495,7 +495,7 @@ it("resets only history on widening and carries the scope through paging and rec
   const listBoundary = `&before=known:${"a".repeat(64)}:100:10`;
   const history = `&history=${older.scope}:4:2`;
   const narrow = await read(selectedPath + listBoundary + history);
-  const link = /href="([^"]+)">\s*Everything with me in original/.exec(narrow)?.[1];
+  const link = /href="([^"]+)" aria-label="Everything with me in original">known \/ original/.exec(narrow)?.[1];
   if (!link) throw new Error("Missing wider view");
   const wider = new URL(link.replaceAll("&amp;", "&"), origin);
   expect(wider.searchParams.has("history")).toBe(false);

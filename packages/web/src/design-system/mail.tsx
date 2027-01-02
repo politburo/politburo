@@ -116,7 +116,7 @@ export function Message({
       </div>
       <footer>
         {thread ? (
-          <>
+          <span class="mail-line-facts">
             <span
               class="mail-address"
               data-role-colour={
@@ -128,7 +128,11 @@ export function Message({
             {mail.directive && " · Directive"}
             {mail.closed && " · Closed"}
             {" · "}
-            {outgoing && <strong>{mail.status}</strong>}
+            {outgoing && (
+              <>
+                <strong>{mail.status}</strong>{" "}
+              </>
+            )}
             <Time mail={mail} />
             {mail.reference && (
               <>
@@ -138,9 +142,12 @@ export function Message({
             )}
             {!outgoing && mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
             {!outgoing && (
-              <strong class={mail.status === "Done with message" ? undefined : "thread-spoken"}>{mail.status}</strong>
+              <>
+                {" "}
+                <strong class={mail.status === "Done with message" ? undefined : "thread-spoken"}>{mail.status}</strong>
+              </>
             )}
-          </>
+          </span>
         ) : (
           <>
             <strong>{mail.status}</strong> · <Time mail={mail} />

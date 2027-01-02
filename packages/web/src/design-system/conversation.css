@@ -132,6 +132,7 @@
 }
 .thread footer .new-dot {
   display: inline-block;
+  margin-inline-start: 5px;
 }
 .thread .thread-scope a {
   color: inherit;
@@ -144,7 +145,7 @@
 }
 .thread .thread-item article footer {
   order: 2;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px 4px;
 }
 .thread article footer strong {
@@ -183,12 +184,10 @@
     font-size: var(--small);
   }
 }
-@media (min-height: 700px) {
-  .thread-bar {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-  }
+.mail-detail[data-held-header] .thread-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
 }
 .thread .mail-address[data-role-colour="1"] {
   --sender: var(--role-1);
@@ -255,16 +254,31 @@
 .tree-history .thread > a:not([hidden]) {
   text-align: center;
 }
-@media (max-height: 699px) {
-  .workspace-tree .tree-history {
-    flex: none;
-  }
-  .tree-history .thread {
-    overflow: visible;
-    flex: none;
-  }
-  .tree-history [data-tree-send] {
-    max-height: none;
-    overflow: visible;
+#position-detail:not([data-held-header]) .tree-history {
+  flex: none;
+}
+#position-detail:not([data-held-header]) .tree-history .thread {
+  overflow: visible;
+  flex: none;
+}
+#position-detail:not([data-held-header]) .tree-history [data-tree-send] {
+  max-height: none;
+  overflow: visible;
+}
+
+.thread .mail-line-facts {
+  max-width: calc(100% - 49px);
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+.thread .thread-item article summary {
+  align-self: stretch;
+}
+.thread .mail-line-facts small {
+  font-size: inherit;
+}
+@media (max-width: 760px) {
+  .thread .mail-line-facts {
+    padding-block: 11px;
   }
 }

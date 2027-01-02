@@ -155,3 +155,29 @@ for (const enabled of [true, false]) {
     });
   });
 }
+
+test("a tall position header leaves keyboard focus in view at double text", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.route("**/gallery.css", async (route) => {
+    const response = await route.fetch();
+    return route.fulfill({
+      response,
+      body: `${await response.text()}\n:root{--text-size:32px;--text-small:26px;--heading-1:34px;--heading-2:32px}`,
+    });
+  });
+  await page.goto("/gallery/teams?workspace=shop&with=me&topology=publishing&position=desk-9");
+  const actions = page.locator(".tree-history article summary");
+  await expect(page.locator("body")).toHaveCSS("font-size", "32px");
+  await actions.last().focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(actions.first()).toBeFocused();
+  await expect
+    .poll(() =>
+      actions.first().evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return node.contains(hit);
+      }),
+    )
+    .toBe(true);
+});
