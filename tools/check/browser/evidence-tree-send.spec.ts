@@ -143,6 +143,23 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
         for (const state of ["numbered", "closed", "waiting", "reference", "refused", "vacant", "inform", "earlier"]) {
           if (width === 1366 && !["sent", "numbered"].includes(state)) continue;
           await show(state);
+          if (state === "inform") {
+            await page.evaluate(() =>
+              sessionStorage.setItem(
+                "politburo.reply.sample-inform",
+                JSON.stringify({
+                  id: "",
+                  kind: "direct",
+                  body: "Please check the new cover.",
+                  reference: "",
+                }),
+              ),
+            );
+            await page.reload();
+            await expect(composer).toContainText("Ask for work is unavailable");
+            await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
+            await still("permission");
+          }
         }
       } finally {
         await context.close();

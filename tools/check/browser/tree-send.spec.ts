@@ -39,6 +39,16 @@ for (const enabled of [true, false]) {
       await composer.getByText("Back to current session").click();
       await expect(body).toHaveValue(enabled ? "Keep this draft" : "");
       await body.fill("For session two");
+      await composer.getByText("Add a reference").click();
+      const reference = composer.getByLabel("Reference (optional)");
+      await reference.fill("cover draft");
+      const command = composer.locator('form.composer input[name="command"]');
+      const original = await command.inputValue();
+      await send.click();
+      await expect(composer).toContainText("Enter a valid reference");
+      await expect(body).toHaveValue("For session two");
+      expect((await command.inputValue()) === original).toBe(true);
+      await reference.fill("urn:cover");
       await send.click();
       await expect(composer).toContainText("Message sent.");
       if (enabled) await draftCleared(composer);
@@ -110,3 +120,21 @@ for (const replaced of [false, true])
       await expect(copies).toHaveCount(1);
     });
   }
+
+test("an Inform-only editor never relabels a restored request for work as Inform", async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem(
+      "politburo.reply.sample-inform",
+      JSON.stringify({ id: "", kind: "direct", body: "A saved request", reference: "" }),
+    );
+  });
+  await page.goto("/gallery/teams?workspace=shop&with=me&topology=publishing&position=proofreader&compose=inform");
+  const editor = page.locator("[data-tree-send]");
+  await expect(editor.locator("textarea")).toHaveValue("A saved request");
+  const inform = editor.getByLabel("Inform", { exact: true });
+  await expect(inform).toHaveValue("inform");
+  await expect(inform).not.toBeChecked();
+  await expect(editor.getByLabel("Ask for work")).toHaveCount(0);
+  await inform.check();
+  await expect(inform).toBeChecked();
+});

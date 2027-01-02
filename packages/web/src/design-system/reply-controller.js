@@ -89,7 +89,14 @@ class ReplyController extends Controller {
       if (draft.discarded === previous) this.emptyDraft(edits);
     } else if (draft) {
       if (edits.body === undefined) body.value = draft.body;
-      if (edits.kind === undefined) kind.value = draft.kind;
+      // With only Inform available, kind is one radio, not a RadioNodeList.
+      // Assigning "direct" would change its submitted value under the same label.
+      if (kind.type === "radio" && draft.kind !== kind.value) {
+        kind.checked = false;
+        kind.required = true;
+        form.querySelector(".reply-warning").textContent =
+          "Ask for work is unavailable. Choose Inform to send this draft as information.";
+      } else if (edits.kind === undefined) kind.value = draft.kind;
       if (edits.reference === undefined) reference.value = draft.reference;
       if (reference.value !== reference.defaultValue) this.clearReferenceError();
       if (reference.value) form.querySelector("details").open = true;
