@@ -69,24 +69,33 @@ export function checkSample(html: string): void {
     throw new Error("Unexpected sign-in data in fixture");
 }
 
+const recordingPatterns = [
+  ["invite", /pb1\.[a-z0-9_-]{16}/i],
+  ["gallery fixture", /gallery-(?:proof|example)/i],
+  ["browser fixture", /browser-test/i],
+  ["sign-in URL", /\/sign-in[/?#]/i],
+  ["authorization header", /authorization:/i],
+  ["cookie header", /set-cookie:/i],
+  ["token field", /token=./i],
+  ["CSRF field", /csrf=./i],
+] as const;
+
 export function checkEvidence(folder: string, names: readonly string[]): void {
   const files = readdirSync(folder);
   if (files.length !== names.length || files.some((file) => !names.includes(file)))
     throw new Error("Unexpected evidence files");
   let total = 0;
-  for (const file of files) {
+  // Only the fixed names supplied by the recording spec may appear in diagnostics.
+  for (const file of names) {
     const path = join(folder, file);
     const stat = lstatSync(path);
     total += stat.size;
     if (!stat.isFile() || !stat.size || total > 2_000_000)
       throw new Error("Evidence must be regular files within 2 MB");
     const data = readFileSync(path).toString("latin1");
-    if (
-      /pb1\.|gallery-(?:proof|example)|browser-test|\/sign-in[/?#]|authorization:|set-cookie:|(?:token|csrf)=./i.test(
-        data,
-      )
-    )
-      throw new Error("Unexpected sign-in data in recording");
+    for (const [label, pattern] of recordingPatterns) {
+      if (pattern.test(data)) throw new Error(`Unexpected sign-in data in recording: ${file} (${label})`);
+    }
   }
 }
 

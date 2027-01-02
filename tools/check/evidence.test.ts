@@ -14,33 +14,70 @@ it("refuses sign-in data before rendering without repeating it", () => {
     '<a href="/sign-in?token=private">',
     "<p>gallery-proof</p>",
     "<p>private</p>",
+    '<div data-sample="Pb1."></div>',
     '<a href="https://github.com/politburo/politburo?private">Repository</a>',
   ])
     expect(() => checkSample(html)).toThrow("Unexpected sign-in data in fixture");
 });
 
-it("holds back an unsafe recording, a trace or an over-budget set", () => {
+it("accepts a chance prefix in compressed data and refuses an invite-shaped match", () => {
+  const folder = mkdtempSync(join(tmpdir(), "evidence-"));
+  try {
+    const names = ["frame.png", "journey.webm"];
+    const video = join(folder, "journey.webm");
+    writeFileSync(join(folder, "frame.png"), "safe");
+    const prefix = "Pb1.";
+    const alphabet = "aZ09_-".repeat(3);
+    for (const suffix of ["", alphabet.slice(0, 15), `${alphabet.slice(0, 15)}+more`]) {
+      writeFileSync(video, Buffer.from(`${prefix}${suffix}\xff`, "latin1"));
+      checkEvidence(folder, names);
+    }
+    for (const suffix of [alphabet.slice(0, 16), alphabet.repeat(3)]) {
+      writeFileSync(video, `before:${prefix}${suffix}:after`);
+      expect(() => checkEvidence(folder, names)).toThrow(
+        /^Unexpected sign-in data in recording: journey\.webm \(invite\)$/,
+      );
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+it("reports only the expected filename and fixed recording pattern name", () => {
+  const folder = mkdtempSync(join(tmpdir(), "evidence-"));
+  try {
+    for (const [marker, label] of [
+      ["gallery-example", "gallery fixture"],
+      ["GALLERY-PROOF", "gallery fixture"],
+      ["Browser-Test", "browser fixture"],
+      ["/sign-in?token=private", "sign-in URL"],
+      ["AUTHORIZATION: private", "authorization header"],
+      ["Set-Cookie: private", "cookie header"],
+      ["token=private", "token field"],
+      ["CsRf=private", "CSRF field"],
+    ] as const) {
+      writeFileSync(join(folder, "frame.png"), Buffer.from(`\x00\xffbefore:${marker}:after`, "latin1"));
+      expect(() => checkEvidence(folder, ["frame.png"])).toThrow(
+        new Error(`Unexpected sign-in data in recording: frame.png (${label})`),
+      );
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+it("holds back a trace or an over-budget set", () => {
   const folder = mkdtempSync(join(tmpdir(), "evidence-"));
   try {
     const names = ["journey.webm", "frame.png"];
     const video = join(folder, "journey.webm");
     writeFileSync(join(folder, "frame.png"), "x");
-    for (const bad of [
-      "gallery-example",
-      "browser-test-only",
-      "/sign-in?token=private",
-      "Set-Cookie: private",
-      "Authorization: synthetic",
-    ]) {
-      writeFileSync(video, Buffer.concat([Buffer.from([0, 255]), Buffer.from(bad)]));
-      expect(() => checkEvidence(folder, names)).toThrow("Unexpected sign-in data in recording");
-    }
     writeFileSync(video, Buffer.alloc(2_000_000));
     expect(() => checkEvidence(folder, names)).toThrow("within 2 MB");
     writeFileSync(video, Buffer.alloc(1_999_999));
     checkEvidence(folder, names);
     writeFileSync(join(folder, "trace.zip"), "x");
-    expect(() => checkEvidence(folder, names)).toThrow("Unexpected evidence files");
+    expect(() => checkEvidence(folder, names)).toThrow(/^Unexpected evidence files$/);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -53,8 +90,9 @@ it("checks file names even when the number of files is right", () => {
     const frame = join(folder, "frame.png");
     writeFileSync(frame, "synthetic");
     checkEvidence(folder, names);
-    renameSync(frame, join(folder, "unexpected.png"));
-    expect(() => checkEvidence(folder, names)).toThrow("Unexpected evidence files");
+    writeFileSync(frame, "Authorization: private");
+    renameSync(frame, join(folder, "unexpected-private.png"));
+    expect(() => checkEvidence(folder, names)).toThrow(/^Unexpected evidence files$/);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
