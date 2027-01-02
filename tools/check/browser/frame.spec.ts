@@ -102,3 +102,19 @@ for (const javaScriptEnabled of [true, false]) {
     });
   });
 }
+
+test("Menu and Close use quiet text on both pages in both themes", async ({ page }) => {
+  for (const path of ["inbox/filled", "teams?position=proofreader"]) {
+    await page.goto(`/gallery/${path}`);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      const color = colorScheme === "light" ? "rgb(97, 103, 114)" : "rgb(160, 166, 177)";
+      const menu = page.getByRole("link", { name: "Menu", exact: true });
+      await expect(menu).toHaveCSS("color", color);
+      await menu.click();
+      const close = page.getByRole("link", { name: "Close menu" });
+      await expect(close).toHaveCSS("color", color);
+      await close.click();
+    }
+  }
+});

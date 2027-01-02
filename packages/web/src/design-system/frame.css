@@ -137,7 +137,7 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
-  .frame-menu,
+  .frame .frame-menu,
   .frame-brand a {
     display: flex;
     min-height: 44px;
@@ -145,7 +145,7 @@
     text-decoration: none;
     color: var(--text-quiet);
   }
-  .frame-menu {
+  .frame .frame-menu {
     justify-content: center;
     justify-self: start;
   }
