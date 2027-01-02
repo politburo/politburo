@@ -347,8 +347,10 @@ describe("a person's inbox without handover", () => {
     const mail = { topology: "build", delivery: sent.deliveries[0] };
     resultOf(await world.post("fetch", mail, from));
     expect(await page()).toMatchObject({ unread: 1, entries: [{ state: "handed_over" }] });
+    expect(await page({ ...scope, segment: "open" })).toMatchObject({ entries: [{ state: "handed_over" }] });
     resultOf(await world.post("ack_receipt", { ...mail, commandId: "receipt" }, from));
     expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
+    expect(await page({ ...scope, segment: "open" })).toMatchObject({ entries: [{ state: "receipt_acked" }] });
     const prior = world.host.pageHints.sent.length;
     const done = () => world.post("ack_processing", { ...mail, commandId: "done", outcome: "finished" }, from);
     resultOf(await done());
@@ -356,6 +358,51 @@ describe("a person's inbox without handover", () => {
     resultOf(await done());
     expect(world.host.pageHints.sent).toHaveLength(prior + 1);
     expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "done" }] });
+  });
+  it("filters each segment before limiting, keeping the whole unread count and separate cursors", async () => {
+    const { send } = await team();
+    await bind();
+    const from = { person: "test-viewer" };
+    for (const id of ["old", "middle", "recent", "last"]) {
+      const sent = await send(id);
+      if (id === "middle" || id === "recent") {
+        const mail = { topology: "build", delivery: sent.deliveries[0] };
+        resultOf(await world.post("fetch", mail, from));
+        resultOf(await world.post("ack_receipt", { ...mail, commandId: `${id}-receipt` }, from));
+        resultOf(await world.post("ack_processing", { ...mail, commandId: `${id}-done`, outcome: "finished" }, from));
+      }
+    }
+    const other = await team("other");
+    await bind("other", "other");
+    await other.send("elsewhere");
+    const filtered = { ...scope, topology: made(topologyName("build")), limit: 1 };
+    const all = (await page(filtered)).entries[0]?.cursor;
+    if (!all) throw new Error("Missing unfiltered cursor");
+    for (const [segment, first, second, index] of [
+      ["open", "last", "old", "inbox_open"],
+      ["done", "recent", "middle", "inbox_by_mailbox"],
+    ] as const) {
+      const request = { ...filtered, segment };
+      const plans: string[] = [];
+      const top = await read(request, [], plans);
+      if (!top.ok) throw new Error(top.error.code);
+      expect(top.value).toMatchObject({ more: true, unread: 2, entries: [{ body: first }] });
+      const before = top.value.entries[0]?.cursor;
+      if (!before) throw new Error("Missing segment cursor");
+      const older = await read({ ...request, before }, [], plans);
+      expect(older).toMatchObject({ ok: true, value: { more: false, unread: 2, entries: [{ body: second }] } });
+      expect(plans).toContain(`SEARCH i USING INDEX ${index} (mailbox=?)`);
+      expect(plans).toContain(`SEARCH i USING INDEX ${index} (mailbox=? AND sequence<?)`);
+      expect(plans.join(" ")).not.toContain("TEMP B-TREE");
+      expect(plans.some((plan) => plan.includes("inbox_returns_by_mailbox"))).toBe(segment === "open");
+      for (const crossed of [
+        { ...request, before: all },
+        { ...filtered, before },
+        { ...filtered, before, segment: segment === "open" ? ("done" as const) : ("open" as const) },
+      ])
+        expect(await read(crossed)).toEqual({ ok: false, error: { code: "mailbox_unknown" } });
+    }
+    expect(await page({ ...scope, segment: "done" })).toMatchObject({ unread: 3 });
   });
   it("merges a person's own returns without counting them as New", async () => {
     const { send, spare } = await team();
@@ -405,6 +452,11 @@ describe("a person's inbox without handover", () => {
         },
         { state: "created" },
       ],
+    });
+    expect(await page({ ...scope, segment: "done" })).toMatchObject({ unread: 1, entries: [] });
+    expect(await page({ ...scope, segment: "open" })).toMatchObject({
+      unread: 1,
+      entries: [{ state: "returned" }, { state: "created" }],
     });
     const newest = await page({ ...scope, limit: 1 });
     expect(newest).toMatchObject({ more: true, entries: [{ state: "returned" }] });

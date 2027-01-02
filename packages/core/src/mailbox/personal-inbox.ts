@@ -1,7 +1,14 @@
 import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { Caller } from "../identity/identity.ts";
-import { type InboxEntry, type PersonalRow, personalRow, personalRows, type ReturnEntry } from "../inbox/inbox.ts";
+import {
+  type InboxEntry,
+  type PersonalRow,
+  type PersonalSegment,
+  personalRow,
+  personalRows,
+  type ReturnEntry,
+} from "../inbox/inbox.ts";
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import { load } from "../model/model.ts";
@@ -22,6 +29,7 @@ export type PersonalInboxRead = {
   /** The host supplies the identity of the workspace that owns this storage. */
   readonly workspace: string;
   readonly topology?: TopologyName;
+  readonly segment?: PersonalSegment;
   readonly before?: PersonalCursor;
   readonly limit?: number;
 };
@@ -60,13 +68,14 @@ export async function readPersonalInbox(
   host: MailboxHost,
   request: PersonalInboxRead,
 ): Promise<Result<PersonalInbox, { readonly code: "mailbox_unknown" }>> {
-  const { caller, workspace, topology, before } = request;
+  const { caller, workspace, topology, before, segment } = request;
   const scope = await personalScope(request);
   const limit = Math.min(50, request.limit ?? 50);
   return host.storage.transaction(async (tx) => {
     const admitted = await admissionTopology(tx, caller.id);
     if (
       admitted === undefined ||
+      (segment !== undefined && segment !== "open" && segment !== "done") ||
       !Number.isSafeInteger(limit) ||
       limit < 1 ||
       (before !== undefined &&
@@ -80,6 +89,7 @@ export async function readPersonalInbox(
     const { rows, unread } = await personalRows(tx, {
       person: caller.id,
       ...(topology === undefined ? {} : { topology }),
+      ...(segment === undefined ? {} : { segment }),
       ...(before === undefined ? {} : { before }),
       limit: limit + 1,
     });
@@ -112,8 +122,8 @@ export async function readPersonalDelivery(
   });
 }
 
-function personalScope({ workspace, caller, topology }: PersonalInboxRead): Promise<string> {
-  return sha256Hex(JSON.stringify(["personal", workspace, caller.id, topology]));
+function personalScope({ workspace, caller, topology, segment }: PersonalInboxRead): Promise<string> {
+  return sha256Hex(JSON.stringify(["personal", workspace, caller.id, topology, ...(segment ? [segment] : [])]));
 }
 
 // Keep the caches within the transaction. Several returns can share one body.

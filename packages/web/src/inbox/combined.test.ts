@@ -486,3 +486,21 @@ it("keeps the sequence prefix at the Older boundary when a workspace clock steps
   expect(initial.older).toEqual(page.older);
   expect(initial.rows.at(-1)?.cursor.sequence).toBe(1);
 });
+
+it("preserves the segment on retry and rejects an answer from the other list", () => {
+  const inbox = new Inbox({
+    scope: { segment: "done", before: new Map() },
+    settled: true,
+    candidates: new Map([["a", "hint"]]),
+  });
+  const open = answer("a", 10);
+  const crossed = inbox.withAnswer("a", open).page();
+  expect(crossed.missing).toEqual(["a"]);
+  expect(crossed.retry.segment).toBe("done");
+  const row = open.entries[0];
+  if (!row || row.state === "returned") throw new Error("Missing incoming copy");
+  const done = { ...open, entries: [{ ...row, state: "done" as const }] };
+  const page = inbox.withAnswer("a", done).page();
+  expect(page.count).toEqual({ kind: "known", unread: 1 });
+  expect(page.retry.segment).toBe("done");
+});

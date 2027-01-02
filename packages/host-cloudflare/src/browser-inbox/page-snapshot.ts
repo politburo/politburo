@@ -21,7 +21,13 @@ type Workspace = [
 type Row = [workspace: number, delivery: string, at: number, sequence: number];
 
 function stamp(context: Context, payload: string) {
-  return proof(context.session, ["inbox-page-v1", inboxPath(context.scope), context.page, payload]);
+  return proof(context.session, [
+    "inbox-page-v1",
+    inboxPath(context.scope),
+    context.page,
+    payload,
+    ...(context.scope.segment ? [context.scope.segment] : []),
+  ]);
 }
 
 /** Project only the keys. Query parameters and session identity bind the
