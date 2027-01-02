@@ -543,13 +543,14 @@ test("a return to the same revision keeps the arrival pill and keyboard focus", 
   await signIn(page);
   await page.goto(`${origin}/workspaces?workspace=${name}`);
   await page.locator(".mail-row button").first().click();
+  const pane = page.locator(".mail-detail");
+  const draft = pane.locator("textarea");
+  await expect(draft).toBeVisible();
   await page.evaluate(() => {
     document.documentElement.style.setProperty("--text-size", "32px");
     document.documentElement.style.setProperty("--text-small", "26px");
   });
   await expect(page.locator("body")).toHaveCSS("font-size", "32px");
-  const pane = page.locator(".mail-detail");
-  const draft = pane.locator("textarea");
   await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
   await draft.fill("not sent");
   await pane.evaluate((el) => {
