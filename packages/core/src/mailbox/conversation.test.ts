@@ -635,8 +635,8 @@ function selectedTeam(path: string, descendants = false) {
   return { ...scope, topology: made(topologyName("build")), team: { path: made(parseTeamPath(path)), descendants } };
 }
 
-it("scopes both directions to a team, its children or the original position across replacement", async () => {
-  const { incoming, outgoing, lead, bind } = await team();
+async function extendedTeam() {
+  const original = await team();
   const document = {
     topology: "build",
     teams: {
@@ -652,6 +652,32 @@ it("scopes both directions to a team, its children or the original position acro
   const child = applied.positions.find((p) => p.key === "app/sub/helper")?.id;
   const other = applied.positions.find((p) => p.key === "apple/outsider")?.id;
   if (!child || !other) throw new Error("Missing teams");
+  return { ...original, child, other };
+}
+
+it("keeps a mixed-team send once with both outcomes in each exact team", async () => {
+  const { lead, other, bind, outgoing } = await extendedTeam();
+  await bind("outsider", other);
+  const sessions = [lead, other].map((position) => ({ position, generation: 1 }));
+  const sent = await outgoing("both-teams", { kind: "selection", sessions });
+  for (const path of ["app", "apple"]) {
+    const { entries } = await page(selectedTeam(path));
+    expect(entries).toMatchObject([{ direction: "outgoing", message: sent.message, body: "both-teams" }]);
+    const entry = entries[0];
+    if (entry?.direction !== "outgoing") throw new Error("Missing send");
+    expect(entry.deliveries).toHaveLength(2);
+    for (const session of sessions)
+      expect(entry.deliveries).toContainEqual(
+        expect.objectContaining({
+          recipient: { kind: "session", ...session },
+          state: "created",
+        }),
+      );
+  }
+});
+
+it("scopes both directions to a team, its children or the original position across replacement", async () => {
+  const { incoming, outgoing, lead, bind, child, other } = await extendedTeam();
   await incoming("one");
   await outgoing("child", { kind: "position", position: child });
   await outgoing("prefix", { kind: "position", position: other });
