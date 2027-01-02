@@ -81,6 +81,7 @@ export const inboxSamples: readonly string[] = [
   "reader",
   "filled",
   "done",
+  "done-listening",
   "done-empty",
   "live-row",
   "live-empty",
@@ -119,10 +120,11 @@ export function sampleInbox(state: string): InboxView {
       page: { ...view.page, more: true, count: { kind: partial ? "subtotal" : "known", unread: 123 } },
     };
   }
-  if (state === "done" || state === "done-empty") {
+  if (state === "done" || state === "done-listening" || state === "done-empty") {
     const scope = { segment: "done" as const, before: new Map() };
     const inbox = new Inbox({ scope, settled: true, candidates: new Map([["shop", "hint"]]) });
-    const entries: PersonalMail[] = state === "done" ? [{ ...press, state: "done" }] : [];
+    const entries: PersonalMail[] =
+      state === "done-empty" ? [] : [{ ...press, state: "done", currentSenderListening: state === "done-listening" }];
     return {
       person: "viewer",
       owner: true,

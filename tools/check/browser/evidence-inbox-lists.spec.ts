@@ -1,6 +1,6 @@
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
@@ -123,4 +123,70 @@ test("choose an inbox list by keyboard without script and reopen older combined 
     }
   checkEvidence(staging, files);
   renameSync(staging, info.outputPath("shown"));
+});
+
+test("a live Done page refreshes listening status without moving keyboard focus", async ({
+  baseURL,
+  page,
+  request,
+}) => {
+  const quiet = await (await request.get("/gallery/inbox/done")).text();
+  const listening = await (await request.get("/gallery/inbox/done-listening")).text();
+  let socket: WebSocketRoute | undefined;
+  let fragment = quiet;
+  const seen: string[] = [];
+  await page.routeWebSocket("**/*", (ws) => {
+    socket = ws;
+  });
+  await page.route("**/workspaces?*", (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== baseURL) return route.abort();
+    const live = url.searchParams.get("live");
+    if (!live)
+      return route.fulfill({
+        contentType: "text/html",
+        body: quiet.replace('data-controller="inbox"', 'data-controller="inbox" data-reader="gallery"'),
+      });
+    seen.push(`${live}-${url.searchParams.get("segment")}`);
+    if (live === "open")
+      return route.fulfill({
+        json: {
+          coverage: "known",
+          continuity: "gallery",
+          form: { page: "example", revision: 0, csrf: "" },
+          refresh: "/workspaces?live=refresh&segment=done",
+          sockets: [{ workspace: "shop", address: "/example" }],
+        },
+      });
+    if (live !== "refresh") return route.abort();
+    const parent = Number(new URLSearchParams(req.postData() ?? "").get("revision"));
+    return route.fulfill({
+      json: {
+        parent,
+        parentProof: "",
+        workspace: "shop",
+        form: { page: "example", revision: parent + 1, csrf: "" },
+        rows: [{ workspace: "shop", delivery: "run" }],
+        unread: 1,
+        empty: false,
+        warning: false,
+        refresh: false,
+        removed: false,
+        fragment,
+      },
+    });
+  });
+  await page.goto("/workspaces?segment=done");
+  await expect(page.locator("#status")).toHaveText("Live");
+  const action = page.locator(".mail-row a");
+  await expect(action).toHaveAccessibleName(/Current session not listening/);
+  await action.focus();
+  fragment = listening;
+  socket?.send("changed");
+  await expect(action).toHaveAccessibleName(/Current session listening/);
+  await expect(action).toBeFocused();
+  await expect(action).toHaveAttribute("href", /segment=done/);
+  await expect(action.locator(".mail-listener")).toHaveAttribute("data-listening", "true");
+  expect(seen).toEqual(["open-done", "refresh-done", "refresh-done"]);
 });
