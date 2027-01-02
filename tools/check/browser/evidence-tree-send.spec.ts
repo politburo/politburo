@@ -94,6 +94,10 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
           .poll(() => page.locator("#position-detail").evaluate((n) => n.scrollWidth <= n.clientWidth + 1))
           .toBe(true);
         if (record) return page.waitForTimeout(1900);
+        // Exercise every state at double text. Save the keyboard, retry and
+        // permission examples alongside the full phone set, leaving room
+        // for variation in the hosted browser's image and video encoding.
+        if (width === 320 && !["filled", "retry", "permission"].includes(name)) return;
         const file = `${name}-${width}-${colorScheme}.png`;
         encodeReplyStill(await page.screenshot(), join(staging, file));
         files.push(file);
