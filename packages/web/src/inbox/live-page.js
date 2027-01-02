@@ -177,6 +177,7 @@ export function watchPage(root, times) {
       for (const option of Array.from(picker.options)) {
         if (!option.value || names.has(option.value)) continue;
         if (complete) remove(option.value);
+        else option.remove();
       }
       for (const name of names)
         if (!Array.from(picker.options).some((option) => option.value === name)) picker.add(new Option(name, name));
@@ -185,14 +186,17 @@ export function watchPage(root, times) {
       waiting = Boolean(detail && selected && !names.has(selected));
       if (detail) detail.hidden = waiting;
       root.dataset.selected = detail && !waiting ? "yes" : "no";
-      if (!names.size) {
-        coverage.querySelector('[role="status"]').textContent = complete
-          ? "0 unread · Known workspaces"
-          : "Coverage incomplete";
-        older?.remove();
-        older = null;
-        if (!complete) list.querySelector(".mail-empty")?.remove();
-      }
+      // Counts, unconfirmed labels and paging links belong to the old scope.
+      coverage.querySelector("span:not([role])")?.remove();
+      coverage.classList.toggle("warning", !complete);
+      coverage.querySelector('[role="status"]').textContent = !complete
+        ? "Coverage incomplete"
+        : names.size
+          ? "Checking unread count"
+          : "0 unread · Known workspaces";
+      older?.remove();
+      older = null;
+      if (!complete) list.querySelector(".mail-empty")?.remove();
       message("Checking inbox");
       panes.hidden = false;
       if (!waiting && focus?.isConnected) focus.focus({ preventScroll: true });

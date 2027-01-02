@@ -145,7 +145,7 @@ test("an oversized open on Back offers ordinary checked navigation", async ({ pa
   await expect(page.getByText("protected", { exact: true })).toBeVisible();
 });
 
-for (const scenario of ["confirmed panes", "partial access", "selected first"]) {
+for (const scenario of ["confirmed panes", "partial access", "complete removal", "selected first", "held upgrade"]) {
   test(`return while refresh is held: ${scenario}`, async ({ page, request }) => {
     const sample = await request.get("/gallery/reply/live-thread");
     expect(sample.ok()).toBe(true);
@@ -162,7 +162,13 @@ for (const scenario of ["confirmed panes", "partial access", "selected first"]) 
       if (!action) return route.fulfill({ contentType: "text/html", body: html });
       if (action === "open") {
         const partial = returning && scenario === "partial access";
-        const names = !returning ? ["shop"] : partial ? ["visible"] : ["a", "b", "c", "d", "shop"];
+        const names = !returning
+          ? ["shop"]
+          : partial || scenario === "complete removal"
+            ? ["visible"]
+            : scenario === "held upgrade"
+              ? ["visible", "shop"]
+              : ["a", "b", "c", "d", "shop"];
         return route.fulfill({
           json: {
             coverage: partial ? "subtotal" : "known",
@@ -201,11 +207,35 @@ for (const scenario of ["confirmed panes", "partial access", "selected first"]) 
       form.action = "/workspaces?in=refused&delivery=two";
       row.after(copy);
     });
+    if (scenario === "held upgrade") {
+      await page.clock.install();
+      await page.evaluate(() => {
+        class Delayed {
+          onopen?: () => void;
+          constructor(url: string) {
+            if (new URL(url).pathname === "/socket/shop") document.title = "Holding selection";
+            else queueMicrotask(() => this.onopen?.());
+          }
+          close() {
+            document.title = "Closed selection";
+          }
+        }
+        Object.defineProperty(window, "WebSocket", { value: Delayed });
+      });
+    }
     returning = true;
     await page.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     });
+    if (scenario === "held upgrade") {
+      await expect(page).toHaveTitle("Holding selection");
+      await page.clock.fastForward(15000);
+      await expect(page.locator("[data-live-retry]")).toBeVisible({ timeout: 1500 });
+      await expect.poll(() => posts).toEqual(["visible"]);
+      await expect(page).toHaveTitle("Closed selection");
+      return;
+    }
     await expect.poll(() => posts.length).toBe(1);
     if (scenario === "selected first") {
       expect(posts).toEqual(["shop"]);
@@ -214,7 +244,11 @@ for (const scenario of ["confirmed panes", "partial access", "selected first"]) 
     await expect(page.locator("#status")).toContainText("Checking inbox");
     await expect(page.locator(".mail-panes")).toBeVisible({ timeout: 1000 });
     await expect(page.locator('.mail-row form[action*="refused"]')).toHaveCount(0);
-    if (scenario === "partial access") {
+    if (scenario === "partial access" || scenario === "complete removal") {
+      const coverage = page.locator(".coverage");
+      await expect(coverage).not.toContainText(/1 unread|Known workspaces|shop|refused/, { timeout: 1000 });
+      await expect(page.locator('option[value="shop"]')).toHaveCount(0);
+      await expect(coverage).toContainText(scenario === "partial access" ? "Coverage incomplete" : "Checking");
       await expect(page.locator(".mail-row")).toHaveCount(0);
       await expect(page.locator(".mail-detail")).toBeHidden();
       await expect(page.locator(".mail-list")).toBeVisible();

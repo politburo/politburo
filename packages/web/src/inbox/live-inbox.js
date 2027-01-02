@@ -14,6 +14,7 @@ export function followInbox(scope, view) {
     active = undefined;
     if (!old) return;
     old.controller.abort();
+    for (const timer of old.deadlines) clearTimeout(timer);
     for (const socket of old.sockets) socket.close();
   }
 
@@ -116,7 +117,7 @@ export function followInbox(scope, view) {
         view.update(result);
         run.waiting.delete(name);
       }
-      if (current(run) && !run.waiting.size && !run.connecting && !run.queue.length) {
+      if (current(run) && !run.timedOut && !run.waiting.size && !run.connecting && !run.queue.length) {
         if (run.incomplete) {
           view.incomplete(start);
           return;
@@ -147,15 +148,35 @@ export function followInbox(scope, view) {
       run.sockets.add(socket);
       for (const name of names) run.groups.set(name, { names, socket });
       run.connecting++;
+      // A stalled upgrade must not block the other workspaces. Only the
+      // pending handshake has a deadline. Quiet open sockets have no timer.
+      const deadline = setTimeout(() => {
+        if (!current(run) || !run.sockets.delete(socket)) return;
+        run.deadlines.delete(deadline);
+        run.connecting--;
+        run.timedOut = true;
+        if (names.has(run.first)) run.first = undefined;
+        for (const name of names) {
+          run.groups.delete(name);
+          run.pending.delete(name);
+        }
+        socket.close();
+        view.stale(last, start);
+        connect(run);
+        void drain(run);
+      }, 10000);
+      run.deadlines.add(deadline);
       socket.onopen = () => {
-        if (!current(run)) return;
+        if (!current(run) || !run.sockets.has(socket)) return;
+        clearTimeout(deadline);
+        run.deadlines.delete(deadline);
         run.connecting--;
         for (const name of names) hint(run, names, name);
         connect(run);
         void drain(run);
       };
       socket.onmessage = ({ data }) => {
-        if (!current(run)) return;
+        if (!current(run) || !run.sockets.has(socket)) return;
         if (data === "changed" && names.size === 1) hint(run, names, names.values().next().value);
         else {
           try {
@@ -184,6 +205,8 @@ export function followInbox(scope, view) {
       sockets: new Set(),
       queue: [],
       connecting: 0,
+      deadlines: new Set(),
+      timedOut: false,
     };
     active = run;
     try {
