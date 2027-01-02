@@ -66,7 +66,7 @@ function followable(url: URL): boolean {
  * invisible character between the slashes is left, as the sender's text is
  * shown as written, its hidden characters escaped.
  */
-function mayHoldCredential(href: string, url: URL | null): boolean {
+export function mayHoldCredential(href: string, url = URL.parse(href)): boolean {
   if (url !== null && (url.username !== "" || url.password !== "")) return true;
   if (url !== null && WEB_SCHEMES.has(url.protocol)) return false;
   return AT_SIGN_AFTER_SLASHES.test(href);

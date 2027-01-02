@@ -1,6 +1,6 @@
 import { visibleBody, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import { ExternalLink } from "./external-link.tsx";
+import { ExternalLink, mayHoldCredential } from "./external-link.tsx";
 import { Body } from "./text.tsx";
 
 export type MailProps = {
@@ -57,11 +57,12 @@ function Time({
 
 export function Preview({ mail }: Props): JSX.Element {
   const [first, ...rest] = visibleBody(mail.text).split("\n");
+  const reference = mail.reference && !mayHoldCredential(mail.reference) ? visibleLine(mail.reference) : "";
   const second = mail.reason
     ? mail.closed
       ? "Returned · workspace closed"
       : "Returned"
-    : [mail.reference && visibleLine(mail.reference), rest.join(" ").trim()].filter(Boolean).join(" · ");
+    : [reference, rest.join(" ").trim()].filter(Boolean).join(" · ");
   return (
     <>
       <span class="mail-initial">

@@ -28,15 +28,16 @@ async function workspace(name: string) {
   if (!position) throw new Error("Local position missing");
   const { code } = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
   const session = await call<{ token: string }>("report_in", { commandId: "join", code });
-  return (body: string) =>
+  return (body: string, reference?: string) =>
     call(
       "send",
       {
-        commandId: body,
+        commandId: body.split("\n")[0],
         topology,
         to: { kind: "person_role", role: "owner" },
         kind: "inform",
         body,
+        reference,
       },
       `Bearer ${session.token}`,
     );
@@ -52,6 +53,30 @@ async function signIn(page: Page) {
   });
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page).toHaveURL(`${origin}/workspaces`);
+}
+
+for (const enabled of [true, false]) {
+  test.describe(enabled ? "live preview" : "plain preview", () => {
+    test.use({ javaScriptEnabled: enabled });
+    test("withholds a reference with a username from the whole row", async ({ page }) => {
+      const name = `live-${crypto.randomUUID()}`;
+      const send = await workspace(name);
+      await signIn(page);
+      await page.goto(`${origin}/workspaces?workspace=${name}`);
+      if (enabled) await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
+      await send("Example\nStill visible", "https://sample-person@example.invalid/");
+      if (!enabled) await page.reload();
+      const row = page.locator(".mail-row");
+      const action = row.getByRole("button");
+      await expect(row.locator(".mail-second")).toHaveText("Still visible");
+      await expect(action).toHaveAccessibleDescription(/Still visible/);
+      await expect(action).not.toHaveAccessibleName(/sample-person/);
+      await expect(action).not.toHaveAccessibleDescription(/sample-person/);
+      expect(await row.evaluate((node) => node.outerHTML.includes("sample-person"))).toBe(false);
+      await action.click();
+      await expect(page.locator(".mail-detail")).toContainText("an address that may hold a credential, not shown");
+    });
+  });
 }
 
 test("an ordinary inbox follows a local delivery without opening the message", async ({ page }) => {
