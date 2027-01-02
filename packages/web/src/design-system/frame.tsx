@@ -6,6 +6,7 @@ type FrameProps = {
   readonly person: string;
   readonly inbox: string;
   readonly active?: boolean;
+  readonly detail?: boolean;
   readonly unread?: number | undefined;
   readonly partial?: boolean;
   readonly freshness: string;
@@ -20,14 +21,18 @@ export function Sidebar(m: FrameProps): JSX.Element {
       <div class="frame-brand">
         <TeamMark />
         Politburo
-        <a href="#menu" aria-label="Close menu">
+        <a href={m.detail ? "#detail-menu" : "#menu"} aria-label="Close menu">
           ×
         </a>
       </div>
       <a class="frame-inbox" href={m.inbox} aria-current={m.active ? "page" : undefined}>
         Inbox
         {m.active && (
-          <span class="frame-count" hidden={m.unread === undefined} title={m.partial ? "Unread subtotal" : "Unread"}>
+          <span
+            class="frame-count"
+            hidden={m.unread === undefined || (m.unread === 0 && !m.partial)}
+            title={m.partial ? "Unread subtotal" : "Unread"}
+          >
             {m.unread}
             {m.partial && m.unread !== undefined ? " subtotal" : ""}
           </span>
@@ -56,10 +61,12 @@ export function Sidebar(m: FrameProps): JSX.Element {
   );
 }
 
-export function Menu(): JSX.Element {
+export function Menu({ detail }: { readonly detail?: boolean }): JSX.Element {
   return (
-    <a id="menu" href="#sidebar" aria-label="Menu">
-      <span aria-hidden="true">☰</span> Menu
+    <a class="frame-menu" id={detail ? "detail-menu" : "menu"} href="#sidebar" aria-label="Menu">
+      <svg role="img" aria-label="Menu" width="22" height="22" viewBox="0 0 22 22">
+        <path d="M2 5h18M2 11h18M2 17h18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </svg>
     </a>
   );
 }

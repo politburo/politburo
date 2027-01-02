@@ -74,9 +74,9 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
         </button>
       </div>
       <div class="mail-panes frame">
-        <Menu />
         <Sidebar
           active
+          detail={selected !== undefined}
           tools={tools}
           inbox="/workspaces"
           person={m.person}
@@ -92,21 +92,19 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
           }
         >
           {m.teams.length > 0 && (
-            <details class="mail-teams" open>
-              <summary>Teams</summary>
-              <nav aria-label="Workspace teams">
-                {m.teams.map((team) => (
-                  <a key={team.name} href={team.href} data-initial={Array.from(team.name)[0]}>
-                    {team.name}
-                  </a>
-                ))}
-              </nav>
-            </details>
+            <nav class="mail-teams" aria-label="Workspace teams">
+              {m.teams.map((team) => (
+                <a key={team.name} href={team.href} data-initial={Array.from(team.name)[0]}>
+                  {team.name}
+                </a>
+              ))}
+            </nav>
           )}
         </Sidebar>
         <div class="mail-columns">
           <section class="mail-list" aria-labelledby="inbox">
             <header class="mail-header">
+              <Menu />
               <h1 id="inbox" tabindex={-1}>
                 Inbox
               </h1>
@@ -186,12 +184,19 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                   <Thread model={m.thread} back={`${m.back}#${selected.id}`} />
                 ) : (
                   <>
-                    <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
-                      Back to inbox
-                    </a>
-                    <h1 tabindex={-1} autofocus id="message">
-                      Message
-                    </h1>
+                    <header class="message-heading">
+                      <Menu detail />
+                      <a
+                        class="mail-back"
+                        aria-label="Back to inbox"
+                        href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}
+                      >
+                        Back
+                      </a>
+                      <h1 tabindex={-1} autofocus id="message">
+                        Message
+                      </h1>
+                    </header>
                     {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
                     {m.recovery && <Reply model={m.recovery} />}
                   </>

@@ -494,3 +494,36 @@
 .inbox [hidden] {
   display: none;
 }
+
+.message-heading {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+  min-height: 60px;
+}
+.inbox .mail-detail .message-heading h1 {
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .inbox .message-inner {
+    padding-top: 0;
+  }
+  .mail-header,
+  .thread-bar,
+  .message-heading {
+    min-height: 60px;
+    gap: 0 8px;
+  }
+  .thread-bar {
+    padding-bottom: 0;
+  }
+  .mail-header {
+    padding-left: 8px;
+  }
+  .message-heading .mail-back,
+  .thread-bar .mail-back {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

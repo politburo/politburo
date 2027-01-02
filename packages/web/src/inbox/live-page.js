@@ -22,7 +22,7 @@ export function watchPage(root, times) {
   const navigation = root.querySelector(".frame-navigation");
   const badge = root.querySelector(".frame-count");
   function countBadge(unread, partial) {
-    badge.hidden = unread === null;
+    badge.hidden = unread === null || (unread === 0 && !partial);
     badge.textContent = unread === null ? "" : String(unread) + (partial ? " subtotal" : "");
     badge.title = partial ? "Unread subtotal" : "Unread";
   }
@@ -75,23 +75,17 @@ export function watchPage(root, times) {
     message("Sign in to continue");
   }
   function teams(names) {
-    let menu = navigation.querySelector(".mail-teams");
+    let nav = navigation.querySelector(".mail-teams");
     if (!names.size) {
-      menu?.remove();
+      nav?.remove();
       return;
     }
-    if (!menu) {
-      menu = document.createElement("details");
-      menu.className = "mail-teams";
-      menu.open = true;
-      const summary = document.createElement("summary");
-      summary.textContent = "Teams";
-      const nav = document.createElement("nav");
+    if (!nav) {
+      nav = document.createElement("nav");
+      nav.className = "mail-teams";
       nav.setAttribute("aria-label", "Workspace teams");
-      menu.append(summary, nav);
-      navigation.append(menu);
+      navigation.append(nav);
     }
-    const nav = menu.querySelector("nav");
     const links = new Map(Array.from(nav.children, (link) => [link.textContent, link]));
     for (const [name, link] of links) if (!names.has(name)) link.remove();
     for (const name of names)
@@ -103,6 +97,10 @@ export function watchPage(root, times) {
         nav.append(link);
       }
   }
+  function showDetail(shown) {
+    root.dataset.selected = shown ? "yes" : "no";
+    root.querySelector(".frame-brand a").hash = shown ? "detail-menu" : "menu";
+  }
   function remove(name) {
     for (const link of navigation.querySelectorAll(".mail-teams a")) if (link.textContent === name) link.remove();
     if (!navigation.querySelector(".mail-teams a")) navigation.querySelector(".mail-teams")?.remove();
@@ -112,7 +110,7 @@ export function watchPage(root, times) {
       pendingDetail = undefined;
       detail.remove();
       detail = null;
-      root.dataset.selected = "no";
+      showDetail(false);
       document.title = "Inbox";
       newer.hidden = true;
     }
@@ -221,7 +219,7 @@ export function watchPage(root, times) {
       if (detail && selected && !names.has(selected) && complete) remove(selected);
       waiting = Boolean(detail && selected && !names.has(selected));
       if (detail) detail.hidden = waiting;
-      root.dataset.selected = detail && !waiting ? "yes" : "no";
+      showDetail(detail && !waiting);
       // Counts, unconfirmed labels and paging links belong to the old scope.
       coverage.querySelector("span:not([role])")?.remove();
       countBadge(complete && !names.size ? 0 : null, !complete);

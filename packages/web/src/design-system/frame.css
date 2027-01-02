@@ -17,7 +17,7 @@
 .frame-brand,
 .frame-reader,
 .frame-inbox,
-#menu,
+.frame-menu,
 .frame-brand a {
   display: flex;
   align-items: center;
@@ -61,12 +61,19 @@
   overflow: auto;
 }
 #sidebar footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  flex-wrap: wrap;
   border-top: 1px solid var(--rule);
   padding: 10px 16px;
   max-height: 40dvh;
   overflow: auto;
 }
 .frame-reader {
+  flex: 1 1 7em;
+  min-width: 0;
   font-weight: 600;
 }
 .frame-reader span {
@@ -87,25 +94,24 @@
   font-size: 0.8125rem;
 }
 
-.mail-help summary,
-.mail-teams summary {
+.mail-help summary {
   cursor: pointer;
   padding: 10px 0;
   color: var(--link);
 }
 .mail-teams {
-  padding: 0 16px;
+  padding: 0 8px;
 }
-#menu,
+.frame-menu,
 .frame-brand a {
   display: none;
 }
 @media (max-width: 760px) {
   .frame {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
-  #menu,
+  .frame-menu,
   .frame-brand a {
     display: flex;
     min-height: 44px;
@@ -113,8 +119,8 @@
     text-decoration: none;
     color: var(--link);
   }
-  #menu {
-    padding-inline: 16px;
+  .frame-menu {
+    justify-content: center;
     justify-self: start;
   }
   .frame-brand a {
@@ -176,4 +182,14 @@
   border-radius: 10px;
   font: inherit;
   background: var(--page);
+}
+
+.mail-help[open] {
+  flex-basis: 100%;
+}
+.frame-reader div {
+  min-width: 0;
+}
+.frame .frame-menu {
+  flex: none;
 }

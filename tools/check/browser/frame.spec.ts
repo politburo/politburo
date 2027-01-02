@@ -28,7 +28,7 @@ for (const javaScriptEnabled of [true, false]) {
             await expect(pane).toBeHidden();
             await page.getByRole("link", { name: "Close menu" }).click();
             await expect(pane).toBeVisible();
-            await expect(page.locator("#menu")).toBeFocused();
+            await expect(page.getByRole("link", { name: "Menu", exact: true })).toBeFocused();
             expect(requests.length).toBe(before);
           }
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -44,7 +44,7 @@ test("the menu has its own address and leaves mail, drafts and scroll alone", as
   await list.evaluate((el) => {
     el.scrollTop = 500;
   });
-  await page.locator("#menu").press("Enter");
+  await page.getByRole("link", { name: "Menu", exact: true }).press("Enter");
   await expect(page).toHaveURL(/#sidebar$/);
   await page.goBack();
   await expect(list).toBeVisible();
@@ -52,7 +52,7 @@ test("the menu has its own address and leaves mail, drafts and scroll alone", as
   await page.goto("/gallery/reply/write");
   const text = page.locator(".composer textarea");
   await text.fill("Save this reply");
-  await page.locator("#menu").click();
+  await page.getByRole("link", { name: "Menu", exact: true }).click();
   await page.getByRole("link", { name: "Close menu" }).click();
   for (const width of [1366, 900, 390]) {
     await page.setViewportSize({ width, height: 768 });

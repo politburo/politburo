@@ -70,7 +70,7 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
         await page.goto(`${baseURL}/list`);
         await still("list");
         if (width === 390) {
-          await page.locator("#menu").click();
+          await page.getByRole("link", { name: "Menu", exact: true }).click();
           await still("menu");
         }
 
@@ -89,7 +89,7 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
         await page.goto(`${baseURL}/message`);
         await still("message");
         await page.goto(`${baseURL}/preview`);
-        if (width === 390) await page.locator("#menu").click();
+        if (width === 390) await page.getByRole("link", { name: "Menu", exact: true }).click();
         await expect(page.getByRole("searchbox")).toBeDisabled();
         await still("preview");
       } finally {
