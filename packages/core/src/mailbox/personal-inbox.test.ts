@@ -11,6 +11,7 @@ import {
   sentAnswer,
 } from "../http-operations/http-operations.ts";
 import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
+import { LISTENER_WINDOW } from "../last-heard/last-heard.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -463,7 +464,7 @@ describe("a person's inbox without handover", () => {
       entries: [{ state: "returned" }, { state: "created" }],
     });
     const notices = await page({ ...scope, now: made(instant(11000)) });
-    expect(notices.entries[0]).not.toHaveProperty("currentSenderPresent");
+    expect(notices.entries[0]).not.toHaveProperty("currentSenderListening");
     const newest = await page({ ...scope, limit: 1 });
     expect(newest).toMatchObject({ more: true, entries: [{ state: "returned" }] });
     const delivery = sent.deliveries[0] ?? "";
@@ -841,7 +842,7 @@ it("a browser reply uses the same scope as its outcome and a retry after role re
   });
 });
 
-it("reads sender presence once for repeated copies, only on the visible page and under tree access", async () => {
+it("reads sender listening status once for repeated copies, only on the visible page and under tree access", async () => {
   const first = await team();
   await bind();
   await first.send("early");
@@ -855,40 +856,59 @@ it("reads sender presence once for repeated copies, only on the visible page and
   const result = await read({ ...scope, now, limit: 2 }, queries, plans);
   if (!result.ok) throw new Error("Missing page");
   expect(result.value.entries).toMatchObject([
-    { body: "latest", currentSenderPresent: true },
-    { body: "middle", currentSenderPresent: true },
+    { body: "latest", currentSenderListening: false },
+    { body: "middle", currentSenderListening: false },
   ]);
   expect(queries.filter((q) => q.includes("FROM last_heard"))).toHaveLength(1);
   expect(queries).toContain(`contacts ${JSON.stringify([other.lead])}`);
   expect(plans).toContainEqual(expect.stringMatching(/SEARCH last_heard USING INDEX .*position_id=/));
   const late = await page({ ...scope, now: made(instant(2000000)) });
-  expect(late.entries.map((row) => row.currentSenderPresent)).toEqual([false, false, false]);
+  expect(late.entries.map((row) => row.currentSenderListening)).toEqual([false, false, false]);
   resultOf(await world.post("unbind_role", { ...role, topology: "other", commandId: "remove" }, owner));
   const hiddenQueries: string[] = [];
   const hidden = await read({ ...scope, now, topology: made(topologyName("other")) }, hiddenQueries);
   expect(hidden).toMatchObject({ ok: true, value: { entries: [{ body: "latest" }, { body: "middle" }] } });
   expect(hiddenQueries.join(" ")).not.toContain("FROM last_heard");
   const denied = await page({ ...scope, now });
-  expect(denied.entries[0]).not.toHaveProperty("currentSenderPresent");
-  expect(denied.entries[1]).not.toHaveProperty("currentSenderPresent");
-  expect(denied.entries[2]).toHaveProperty("currentSenderPresent", true);
+  expect(denied.entries[0]).not.toHaveProperty("currentSenderListening");
+  expect(denied.entries[1]).not.toHaveProperty("currentSenderListening");
+  expect(denied.entries[2]).toHaveProperty("currentSenderListening", false);
 });
 
-it("keeps the original sender but reports only the current holder's known presence", async () => {
+it("distinguishes a listening session from a recent send even at the listener deadline", async () => {
+  const { lead, send } = await team();
+  await bind();
+  await send("original");
+  const status = async (at: number) =>
+    (await page({ ...scope, now: made(instant(at)) })).entries[0]?.currentSenderListening;
+  expect(await status(10000)).toBe(false);
+  await world.core((_core, host) =>
+    host.storage.transaction((tx) =>
+      tx.exec("UPDATE last_heard SET asked_at = ? WHERE position_id = ?", [10000, lead]),
+    ),
+  );
+  const end = 10000 + LISTENER_WINDOW;
+  expect(await status(end)).toBe(true);
+  await send("still-active", end + 1);
+  expect(await status(end + 1)).toBe(false);
+  expect((await page()).entries[0]).not.toHaveProperty("currentSenderListening");
+});
+
+it("keeps the original sender but reports only the current holder's known listening status", async () => {
   const { send, lead, report } = await team();
   await bind();
   await send("original");
   await report("replacement");
   const current = async () => (await page({ ...scope, now: made(instant(10000)) })).entries[0];
-  expect(await current()).toMatchObject({ sender: { position: lead, generation: 1 }, currentSenderPresent: true });
+  expect(await current()).toMatchObject({ sender: { position: lead, generation: 1 }, currentSenderListening: false });
   await world.core((_core, host) =>
     host.storage.transaction((tx) => tx.exec("UPDATE last_heard SET generation = 1 WHERE position_id = ?", [lead])),
   );
-  expect(await current()).not.toHaveProperty("currentSenderPresent");
+  expect(await current()).not.toHaveProperty("currentSenderListening");
   await world.core((_core, host) =>
     host.storage.transaction((tx) => tx.exec("DELETE FROM last_heard WHERE position_id = ?", [lead])),
   );
-  expect(await current()).not.toHaveProperty("currentSenderPresent");
+  expect(await current()).not.toHaveProperty("currentSenderListening");
 });
 
 it("keeps recorded names and generations while roles follow current access and topology order", async () => {
@@ -975,7 +995,7 @@ it.each([false, true])("does not colour a drained sender from a reused key (term
     expect(replacement?.id).not.toBe(lead);
   }
   const [old] = (await page({ ...scope, now: made(instant(10000)) })).entries;
-  expect(old).not.toHaveProperty("currentSenderPresent");
+  expect(old).not.toHaveProperty("currentSenderListening");
   expect(old).toMatchObject({ key: "app/lead", sender: { position: lead, generation: 1 } });
   expect(old).not.toHaveProperty("currentSenderRole");
 });
