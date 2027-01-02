@@ -123,6 +123,15 @@ it("rejects a broad target, a deadline or a source and records an exact session 
   expect(await check(input)).toEqual({ kind: "changed" });
 });
 
+it("rejects a structurally compatible request carrying a reply source before storing anything", async () => {
+  const { input } = await prepare();
+  const extra = { ...input, source: "unrelated" };
+  await expect(submit(extra)).rejects.toThrow();
+  await expect(check(extra)).rejects.toThrow();
+  expect(await check(input)).toEqual({ kind: "unknown" });
+  expect((await world.log()).some((e) => e.type === "MessageStored")).toBe(false);
+});
+
 it("keeps a closed send private after losing the role and wakes only at reopening", async () => {
   const { input } = await prepare();
   resultOf(await world.post("close_workspace", { commandId: "close" }, owner));

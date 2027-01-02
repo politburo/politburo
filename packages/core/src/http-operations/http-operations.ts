@@ -92,7 +92,12 @@ import {
 import type { ReplyError, ReplyMessage } from "../message/reply.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
-import { type MessageSender, storedAddressee, storedSessionRecipient } from "../message-party/message-party.ts";
+import {
+  type MessageSender,
+  storedAddressee,
+  storedPositionOrSession,
+  storedSessionRecipient,
+} from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
@@ -1309,11 +1314,14 @@ export type BrowserSendRequest = Omit<SendRequest, "to" | "collectWithin"> & {
 };
 export const browserSendRequest: z.ZodType<BrowserSendRequest> = z.strictObject({
   ...messageFields,
-  to: z.union([storedSessionRecipient, z.strictObject({ kind: z.literal("position"), position: idOf(positionId) })]),
+  to: storedPositionOrSession,
 });
 type BrowserSend = { readonly caller: PersonCaller; readonly input: BrowserSendRequest };
 
-async function personalSend({ caller, input }: BrowserSend) {
+async function personalSend({ caller, input: request }: BrowserSend) {
+  // Structural typing permits additional fields. A source would change
+  // the fingerprint from a send to a reply.
+  const input = browserSendRequest.parse(request);
   return {
     ...input,
     commandId: await byOwner({ operation: "send", caller, input }),
