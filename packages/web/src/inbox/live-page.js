@@ -22,19 +22,26 @@ export function watchPage(root, times) {
   const navigation = root.querySelector(".frame-navigation");
   const badge = root.querySelector(".frame-count");
   function showCount(unread, partial, checking = false) {
-    // The shorter checking label must not clamp the scroll position
-    // before the new count arrives, especially at larger text sizes.
-    coverage.style.minHeight = checking && list.scrollTop > 0 ? `${coverage.getBoundingClientRect().height}px` : "";
     const count = formatUnread(unread, partial);
     badge.hidden = !count.badge;
     badge.textContent = count.badge;
     badge.title = partial ? "Unread subtotal" : "Unread";
     root.querySelector("[data-badge-label]").textContent = count.badgeLabel;
+    const phone = root.querySelector(".mail-phone-count");
+    if (phone) {
+      phone.hidden = !count.badge;
+      phone.querySelector("[data-phone-badge]").textContent = count.badge;
+      phone.querySelector(".spoken-count").textContent = count.badgeLabel;
+    }
+    const filter = coverage.querySelector("[data-filter]");
+    const notice = coverage.querySelector("[data-count]");
+    coverage.hidden = !partial && !filter && !checking;
     coverage.classList.toggle("warning", partial);
-    const visible = coverage.querySelector("[data-count]");
-    visible.textContent = checking ? "Checking unread count" : count.coverage;
-    visible.setAttribute("aria-hidden", String(Boolean(count.spoken)));
-    coverage.querySelector(".spoken-count").textContent = count.spoken;
+    notice.hidden = !partial && !checking;
+    notice.textContent = checking ? "Checking workspaces" : partial ? "Some workspaces haven’t answered" : "";
+    coverage.querySelector("[data-retry]").hidden = !partial;
+    const clear = coverage.querySelector("[data-clear]");
+    if (clear) clear.hidden = partial;
   }
   const bar = root.querySelector(".live-state");
   const status = bar.querySelector("#status");
@@ -43,6 +50,7 @@ export function watchPage(root, times) {
   const coverage = list.querySelector(".coverage");
   const picker = root.querySelector('[name="workspace"]');
   let detail = root.querySelector(".mail-detail");
+  const filterLabel = coverage.querySelector("[data-filter]")?.textContent;
   let older = list.querySelector(":scope > a.mail-action");
   let waiting = false;
   let deferredFilter;
@@ -270,7 +278,10 @@ export function watchPage(root, times) {
       if (detail) detail.hidden = waiting;
       showDetail(detail && !waiting);
       // Counts, unconfirmed labels and paging links belong to the old scope.
-      coverage.querySelector(":scope > span:not([role])")?.remove();
+      const filter = coverage.querySelector("[data-filter]");
+      if (filter && scope.searchParams.has("workspace")) {
+        filter.textContent = names.has(scope.searchParams.get("workspace")) ? filterLabel : "Filtered inbox";
+      }
       showCount(complete && !names.size ? 0 : null, !complete, complete && names.size > 0);
       older?.remove();
       older = null;
@@ -348,7 +359,7 @@ export function watchPage(root, times) {
     },
     full(again) {
       const count = coverage.querySelector("[data-count]");
-      if (count.textContent === "Checking unread count") count.textContent = "Refresh for unread count";
+      if (count.textContent === "Checking workspaces") showCount(null, true);
       message("Not live · Workspace full. Automatic updates paused there.", again);
     },
     current() {

@@ -118,10 +118,14 @@ for (const viewport of [
           const rows = page.locator(".mail-row .mail-action");
           await rows.nth(18).evaluate((el) => history.replaceState({ inboxFocus: el.id, inboxTop: 156 }, ""));
           const target = choice === "filter" ? page.locator("input[name=topology]") : rows.first();
-          await page.getByText("Filters", { exact: true }).focus();
+          await page.getByLabel("Filters", { exact: true }).focus();
           if (choice === "filter") await page.keyboard.press("Enter");
           await page.keyboard.press("Tab");
           await page.keyboard.press("Tab");
+          if (choice === "first") {
+            await expect(page.getByRole("link", { name: "Done", exact: true })).toBeFocused();
+            await page.keyboard.press("Tab");
+          }
           await expect(target).toBeFocused();
           if (choice === "filter") await page.keyboard.type("orders");
           if (record) await page.waitForTimeout(2100);

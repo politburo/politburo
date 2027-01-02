@@ -16,8 +16,8 @@ type Row = {
 export type InboxProps = {
   readonly person: string;
   readonly updated: string;
-  readonly coverage: string;
-  readonly spokenCoverage: string;
+  readonly badge: string;
+  readonly badgeLabel: string;
   readonly unread?: number;
   readonly owner: boolean;
   readonly continuity?: string;
@@ -61,6 +61,7 @@ function Open({ item }: { readonly item: Row }): JSX.Element {
 }
 export function InboxList({ model: m, tools }: { readonly model: InboxProps; readonly tools?: Child }): JSX.Element {
   const selected = m.selected;
+  const filter = [m.workspace, m.topology].filter(Boolean).join(" / ");
   return (
     <div
       data-controller="inbox"
@@ -115,8 +116,31 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                 Inbox
               </h1>
 
-              <details class="mail-options" open={Boolean(m.workspace || m.topology)}>
-                <summary>Filters</summary>
+              {m.segment !== "done" && (
+                <span class="mail-phone-count" role="status" hidden={!m.badge}>
+                  <span aria-hidden="true" data-phone-badge="">
+                    {m.badge}
+                  </span>
+                  <span class="spoken-count">{m.badgeLabel}</span>
+                </span>
+              )}
+              <details class="mail-options" data-filtered={filter ? "yes" : undefined}>
+                <summary aria-label="Filters" title="Filters">
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    width="20"
+                    height="20"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                  >
+                    <path d="M3 7h5m4 0h9M3 17h9m4 0h5" />
+                    <circle cx="10" cy="7" r="2" />
+                    <circle cx="14" cy="17" r="2" />
+                  </svg>
+                </summary>
                 <form action="/workspaces" method="get" class="mail-filters">
                   <input type="hidden" name="segment" value={m.segment === "done" ? "done" : "open"} />
                   <label>
@@ -146,7 +170,7 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                     />
                   </label>
                   <button type="submit">Filter</button>
-                  <a href={m.clear}>Clear filters</a>
+                  {filter && m.warning && <a href={m.clear}>Clear filters</a>}
                 </form>
               </details>
               <nav class="mail-segments" aria-label="Inbox views">
@@ -160,18 +184,21 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
               {m.segment === "combined" && <p>Older mail from both views</p>}
             </header>
             <div class="mail-list">
-              <div class={m.warning ? "coverage warning" : "coverage"}>
-                <span role="status">
-                  <span data-count="" aria-hidden={m.spokenCoverage ? "true" : undefined}>
-                    {m.coverage}
-                  </span>
-                  <span class="spoken-count">{m.spokenCoverage}</span>
+              <div class={m.warning ? "coverage warning" : "coverage"} hidden={!m.warning && !filter}>
+                {filter && <span data-filter="">{visibleLine(filter)}</span>}
+                <span role="status" data-count="" hidden={!m.warning}>
+                  {m.warning &&
+                    (m.unconfirmed.length
+                      ? `Couldn’t reach ${m.unconfirmed.map((name) => visibleLine(name)).join(", ")}`
+                      : "Some workspaces haven’t answered")}
                 </span>
-                <a data-retry="" href={m.retry}>
+                <a data-retry="" hidden={!m.warning} href={m.retry}>
                   Retry
                 </a>
-                {m.unconfirmed.length > 0 && (
-                  <span>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</span>
+                {filter && (
+                  <a data-clear="" hidden={m.warning} href={m.clear}>
+                    Clear
+                  </a>
                 )}
               </div>
               {m.empty && (

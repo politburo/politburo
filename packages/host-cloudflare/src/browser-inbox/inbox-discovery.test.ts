@@ -107,7 +107,7 @@ it("wakes ten workspaces during discovery and only the viewer's one after fill",
   for (const name of names) await evictDurableObject(object(name));
   const settled = await read();
   expect(calls).toEqual([target]);
-  expect(settled).toContain("0 unread · Known workspaces");
+  expect(settled).not.toContain("0 unread");
   expect(settled).not.toContain("Older workspaces");
   expect(settled).not.toContain("mail-5");
   // Count SQL writes separately from calls. The test session is fixed,

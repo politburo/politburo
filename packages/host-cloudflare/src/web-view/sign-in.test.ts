@@ -255,7 +255,8 @@ it("opens a settled empty inbox and rejects a forged choice", async () => {
   const cookie = signed.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Expected a session");
   const html = await (await send("/workspaces", { headers: { cookie } })).text();
-  expect(html.includes("0 unread · Known workspaces")).toBe(true);
+  expect(html.includes("No mail yet")).toBe(true);
+  expect(html.includes("0 unread")).toBe(false);
   expect(html.includes("Older workspaces")).toBe(true);
   expect(html.includes("Couldn’t load mail")).toBe(false);
   const post = (source: string) =>

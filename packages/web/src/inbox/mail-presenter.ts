@@ -71,3 +71,12 @@ export function mailTime(at: number, today: string): Pick<MailProps, "time" | "s
       today === day ? time.slice(11, 16) : Date.parse(today) - Date.parse(day) === 86400000 ? "Yesterday" : day,
   };
 }
+
+const utcDay = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+export function listTime(time: string, today: string): string {
+  if (!time) return "";
+  const day = time.slice(0, 10);
+  if (today === day) return time.slice(11, 16);
+  if (Date.parse(today) - Date.parse(day) === 86400000) return `Yesterday ${time.slice(11, 16)}`;
+  return utcDay.format(new Date(time)) + (today.slice(0, 4) === day.slice(0, 4) ? "" : ` ${day.slice(0, 4)}`);
+}

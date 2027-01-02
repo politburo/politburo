@@ -107,7 +107,7 @@ it("drops an unbound name and never discloses unchecked names or their submitted
   expect(html.includes("private-name") || html.includes("unchecked-name")).toBe(false);
   inboxFor.mockRejectedValue(new Error("Offline"));
   const retry = await read("?retry=1");
-  expect(retry).toContain("Unconfirmed · known");
+  expect(retry).toContain("Couldn’t reach known");
   expect(retry).not.toContain("A private copy");
   expect(retry).toContain("Couldn’t load mail");
   expect(retry).not.toContain(" unread · ");
@@ -962,7 +962,7 @@ it.each(["correction", "eviction"])("keeps Back scoped after %s when the mailbox
     for (let i = 0; i < 64; i++) reports.save({ action: "done", binding: "other", count: 1, failures: [] });
     html = await read(new URL(response.headers.get("location") ?? "", origin).search);
   }
-  expect(html.includes("A private copy") || html.includes("Unconfirmed · known")).toBe(false);
+  expect(html.includes("A private copy") || html.includes("Couldn’t reach known")).toBe(false);
   await read(backFromUnavailable(html));
   expect(refused).not.toHaveBeenCalled();
   expect(sendReply).toHaveBeenCalledTimes(mode === "correction" ? 0 : 1);
@@ -1034,7 +1034,7 @@ it("names hinted failures, discards refused answers and only warns the owner in 
   const { read, inboxFor, offline } = fixture(["known", "private-name", "unchecked-name"], true, true);
   const html = await read();
   expect(html).toContain("1 unread subtotal");
-  expect(html).toContain("Unconfirmed · unchecked-name");
+  expect(html).toContain("Couldn’t reach unchecked-name");
   expect(html).not.toContain("private-name");
   expect(html).not.toContain("Known workspaces");
   const help = html.split('<details class="mail-help">')[1]?.split("</details>")[0];
@@ -1042,7 +1042,7 @@ it("names hinted failures, discards refused answers and only warns the owner in 
   expect(help).toContain("Older workspaces");
   const filtered = await read("?workspace=known&topology=original");
   expect(offline).toHaveBeenCalledTimes(1);
-  expect(filtered).toContain("1 unread · Known workspaces");
+  expect(filtered).toContain("1 unread");
   inboxFor.mockResolvedValueOnce(undefined);
   const denied = await read("?in=known&delivery=copy");
   expect(denied).toContain("This message is unavailable.");
@@ -1053,7 +1053,7 @@ it("names hinted failures, discards refused answers and only warns the owner in 
 
 it("distinguishes a complete empty scope from a gap and a zero subtotal", async () => {
   const empty = await fixture([], true).read();
-  expect(empty).toContain("0 unread · Known workspaces");
+  expect(empty).not.toContain("0 unread");
   expect(empty).not.toContain("Older workspaces");
   expect(empty).not.toContain("Couldn’t load mail");
   const gap = await fixture(["unchecked-name"], true).read();
@@ -1063,7 +1063,7 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
   inboxFor.mockResolvedValueOnce({ ...answer, entries: [], unread: 0 });
   const filling = await read();
   expect(filling).toContain("0 unread subtotal");
-  expect(filling).toContain("Coverage incomplete");
+  expect(filling).toContain("Some workspaces haven’t answered");
   expect(filling).not.toContain("Older workspaces");
 });
 

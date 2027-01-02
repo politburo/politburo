@@ -2,7 +2,7 @@ import { deliveryId, instant, messageId, type PersonalInbox, type PersonalMail, 
 import { afterEach, expect, it, vi } from "vitest";
 import { Inbox } from "./combined.ts";
 import { presentInbox } from "./inbox-presenter.ts";
-import { letter } from "./mail-presenter.ts";
+import { letter, listTime } from "./mail-presenter.ts";
 import { collectPage } from "./page-keys.ts";
 import { readInbox } from "./reader.ts";
 import { refreshWorkspace } from "./refresh-workspace.ts";
@@ -132,7 +132,8 @@ it("uses the same UTC day for all row labels across midnight", () => {
     { person: "Jo", page, scope: { before: new Map() }, choices: new Map() },
     new Date(midnight),
   );
-  expect(model.rows.map((row) => row.mail.shortTime)).toEqual(["00:00", "Yesterday", "2026-12-30"]);
+  expect(listTime("2027-01-01T09:15:00.000Z", "2027-01-03")).toBe("1 Jan");
+  expect(model.rows.map((row) => row.mail.shortTime)).toEqual(["00:00", "Yesterday 23:59", "30 Dec 2026"]);
 });
 
 it("keeps a person sender neutral even when the recipient has a role", () => {

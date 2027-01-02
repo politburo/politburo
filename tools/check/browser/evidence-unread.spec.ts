@@ -60,8 +60,8 @@ test("unread badge and subtotal with and without live updates", async ({ browser
         for (const state of ["known", "subtotal"]) {
           await page.goto(`/${state}`);
           const suffix = state === "subtotal" ? " subtotal" : "";
-          const status = page.locator(".coverage [role=status]");
-          await expect(status.locator("[data-count]")).toContainText(`99+ unread${suffix}`);
+          const status = page.locator(width <= 760 ? ".mail-phone-count" : ".frame-inbox");
+          await expect(status.locator(width <= 760 ? "[data-phone-badge]" : ".frame-count")).toHaveText(`99+${suffix}`);
           expect(await status.ariaSnapshot()).toContain(`100 or more unread${suffix}`);
           expect(await status.ariaSnapshot()).not.toContain("99+");
           if (width === 320)
@@ -142,7 +142,7 @@ test("unread badge and subtotal with and without live updates", async ({ browser
   try {
     await tab.goto("/workspaces");
     await expect(tab.locator("#status")).toHaveText("Live");
-    const status = tab.locator(".coverage [role=status]");
+    const status = tab.locator(".mail-phone-count");
     for (const [value, partial] of [
       [99, false],
       [100, false],
@@ -154,12 +154,7 @@ test("unread badge and subtotal with and without live updates", async ({ browser
       socket?.send("changed");
       const suffix = partial ? " subtotal" : "";
       const label = `${value === 100 ? "100 or more" : String(value)} unread${suffix}`;
-      await expect(status.locator("[data-count]")).toHaveText(
-        (value === 100 ? "99+" : String(value)) +
-          " unread" +
-          suffix +
-          (partial ? " · Coverage incomplete" : " · Known workspaces"),
-      );
+      await expect(status.locator("[data-phone-badge]")).toHaveText((value === 100 ? "99+" : String(value)) + suffix);
       expect(await status.ariaSnapshot()).toContain(label);
       await tab.waitForTimeout(1400);
       await tab.getByRole("link", { name: "Menu", exact: true }).click();

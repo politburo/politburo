@@ -88,12 +88,10 @@ for (const enabled of [true, false]) {
         throw new Error("Example sign-in failed");
       });
       await page.getByRole("button", { name: "Continue" }).click();
-      await page.getByText("Filters", { exact: true }).click();
+      await page.getByLabel("Filters", { exact: true }).click();
       await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
       await page.getByRole("button", { name: "Filter" }).click();
-      await expect(page.getByRole("status")).toHaveText(
-        /^2 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
-      );
+      await expect(page.locator(".frame-count")).toHaveText(/^2( subtotal)?$/);
       const list = page.url();
       const open = page.getByRole("button", { name: /Open and receive/ }).first();
       const action = await open.locator("..").getAttribute("action");
@@ -104,9 +102,7 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(page.getByRole("heading", { name: "With me", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByRole("status")).toHaveText(
-        /^2 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
-      );
+      await expect(page.locator(".frame-count")).toHaveText(/^2( subtotal)?$/);
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
@@ -116,9 +112,7 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.goBack();
       await expect(page).toHaveURL(list);
-      await expect(page.getByRole("status")).toHaveText(
-        /^1 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
-      );
+      await expect(page.locator(".frame-count")).toHaveText(/^1( subtotal)?$/);
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
@@ -474,11 +468,12 @@ for (const enabled of [true, false]) {
 
 test("repeated Retry fetches fresh answers and keeps the visible row on recovery", async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 165 });
+  const filling = await (await request.get("/gallery/inbox/recovering")).text();
   const filled = await (await request.get("/gallery/inbox/recovered")).text();
   let reads = 0;
   await page.route("**/workspaces?*", (route) => {
     reads++;
-    return route.fulfill({ contentType: "text/html", body: filled });
+    return route.fulfill({ contentType: "text/html", body: reads < 3 ? filling : filled });
   });
   await page.goto("/gallery/inbox/partial");
   for (let i = 1; i <= 2; i++) {
@@ -493,6 +488,10 @@ test("repeated Retry fetches fresh answers and keeps the visible row on recovery
     await expect(action).toBeFocused();
     await expect.poll(top).toBe(start);
   }
+  await page.getByRole("link", { name: "Retry" }).click();
+  await expect(page.locator(".coverage")).toBeHidden();
+  await expect(page.locator(".mail-row")).toHaveCount(2);
+  expect(reads).toBe(3);
 });
 
 for (const width of [390, 1366])
@@ -551,9 +550,9 @@ test("40 rows show local times and switch panes without selecting", async ({ bro
     await expect(rows).toHaveCount(40);
     await expect(rows.first().locator("time")).toHaveText("01:30");
     await expect(rows.first().getByRole("button")).toHaveAccessibleDescription(
-      "01:30 Check the cover before printing. The proof is ready.",
+      "01:30 Check the cover before printing. urn:proof-17 · The proof is ready.",
     );
-    await expect(rows.nth(2).locator("time")).toHaveText("Yesterday");
+    await expect(rows.nth(2).locator("time")).toHaveText("Yesterday 23:30");
     await expect(rows.last().locator("time")).toContainText("2026");
     await expect(page.locator(".no-selection")).toBeVisible();
     await page.setViewportSize({ width: 1000, height: 768 });
@@ -711,7 +710,7 @@ test.describe("delayed inbox frame", () => {
       const filter = page.locator("input[name=topology]");
       const target = targetIndex === null ? filter : rows.nth(targetIndex);
       if (choice === "filter") {
-        await page.getByText("Filters", { exact: true }).press("Enter");
+        await page.getByLabel("Filters", { exact: true }).press("Enter");
         await filter.fill("orders");
       } else if (choice !== "none") await target.focus();
       await page.clock.runFor(32);
@@ -886,7 +885,8 @@ for (const javaScriptEnabled of [true, false]) {
     test(`Back and Retry stay on the refused Older filter with script ${javaScriptEnabled}`, async ({ page }) => {
       await page.goto("/gallery/inbox/revoked");
       await expect(page.locator(".mail-row,option[value]:not([value=''])")).toHaveCount(0);
-      await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+      await expect(page.locator(".frame-count")).toBeHidden();
+      await expect(page.locator(".coverage")).toContainText("orders");
       await expect(page.locator(".coverage")).not.toContainText("shop");
       await expect(page.locator(".mail-help")).not.toContainText("Older workspaces");
       for (const selector of [".mail-back", "[data-retry]"]) {
@@ -998,13 +998,15 @@ for (const javaScriptEnabled of [true, false]) {
         return route.fulfill({ status: 303, headers: { location: `/gallery/inbox/${state}` } });
       });
       await page.goto("/gallery/inbox/partial");
-      await expect(page.locator(".coverage")).toContainText("Unconfirmed · studio");
+      await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
       await page.getByRole("link", { name: "Retry" }).press("Enter");
-      await expect(page.locator(".coverage")).toContainText("1 unread · Known workspaces");
+      await expect(page.locator(".frame-count")).toHaveText("1");
+      await expect(page.locator(".coverage")).toBeHidden();
       await page.getByRole("button", { name: /Open and receive/ }).press("Enter");
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
-      await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+      await expect(page.locator(".frame-count")).toBeHidden();
+      await expect(page.locator(".coverage")).toBeHidden();
       expect(posts).toBe(1);
     });
   });

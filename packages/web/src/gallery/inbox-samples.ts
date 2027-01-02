@@ -90,6 +90,7 @@ export const inboxSamples: readonly string[] = [
   "selected",
   "received",
   "recovered",
+  "recovering",
   "returned",
   "unavailable",
   "uncertain",
@@ -164,6 +165,7 @@ export function sampleInbox(state: string): InboxView {
   };
   const single = many || state.startsWith("live-") || ["filtered", "older", "long"].includes(state);
   const names = single ? [entry.workspace] : [entry.workspace, "studio"];
+  if (state === "recovering") names.push("press");
   let inbox = new Inbox({
     scope: { before: new Map() },
     settled: !discovering,
@@ -198,7 +200,7 @@ export function sampleInbox(state: string): InboxView {
         entries: empty
           ? []
           : [
-              state === "recovered"
+              state === "recovered" || state === "recovering"
                 ? { ...returned, cursor: { ...returned.cursor, at: checked(instant(1798795860000)) } }
                 : returned,
             ],

@@ -12,7 +12,17 @@ test("choose an inbox list by keyboard without script and reopen older combined 
   test.setTimeout(120000);
   if (!baseURL) throw new Error("Missing gallery");
   const samples = new Map<string, string>();
-  for (const state of ["filled", "done", "done-empty", "older", "filtered", "partial", "many"]) {
+  for (const state of [
+    "filled",
+    "done",
+    "done-empty",
+    "older",
+    "filtered",
+    "partial",
+    "many",
+    "many-selected",
+    "empty",
+  ]) {
     const response = await request.get(`/gallery/inbox/${state}`, { maxRedirects: 0 });
     const html = await response.text();
     if (
@@ -81,6 +91,10 @@ test("choose an inbox list by keyboard without script and reopen older combined 
         await expect(rows.last().getByRole("link")).toContainText("Returned");
         await expect(rows.last().locator(".mail-listener")).toHaveCount(0);
         await expect(page.getByRole("link", { name: "Sent", exact: true })).toHaveCount(0);
+        await expect(page.locator(".coverage")).toBeHidden();
+        await expect(rows.last()).toContainText("Returned · workspace closed");
+        await expect(rows.first()).toContainText("urn:proof-17");
+        if (width <= 760) await expect(page.locator("[data-phone-badge]")).toBeVisible();
         await still("filled");
         await done.focus();
         if (record) await page.waitForTimeout(1100);
@@ -90,7 +104,9 @@ test("choose an inbox list by keyboard without script and reopen older combined 
         await expect(rows).toHaveCount(1);
         await expect(rows.getByRole("link")).toHaveAccessibleName(/Current session not listening/);
         await expect(rows.locator(".mail-listener")).toHaveCSS("border-top-width", "3px");
-        await expect(page.locator(".coverage")).toContainText("1 unread");
+        await expect(page.locator(".coverage")).toBeHidden();
+        await expect(page.locator(".mail-phone-count")).toHaveCount(0);
+        await expect(page.locator(".frame-count")).toHaveText("1");
         await still("done");
         await open.press("Enter");
         await expect(page).toHaveURL(`${baseURL}/workspaces?segment=open`);
@@ -98,16 +114,31 @@ test("choose an inbox list by keyboard without script and reopen older combined 
         if (record) await page.waitForTimeout(1300);
         await page.goto("/many");
         await still("many");
+        if (width === 1366) {
+          await page.goto("/many-selected");
+          await expect(rows).toHaveCount(40);
+          await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
+          await expect(page.locator(".mail-detail")).toBeVisible();
+          await still("many-selected");
+        }
         if (width === 390) {
-          for (const state of ["done-empty", "partial", "filtered", "older"]) {
+          for (const state of ["empty", "done-empty", "partial", "filtered", "older"]) {
             await page.goto(`/${state}`);
             if (state === "older") {
               await expect(page.getByText("Older mail from both views")).toBeVisible();
               await expect(page.locator("[data-retry]")).not.toHaveAttribute("href", /segment=/);
               await expect(done).toHaveAttribute("href", /segment=done&workspace=shop&topology=orders$/);
             }
-            if (state === "partial") await expect(page.locator(".coverage")).toContainText("Coverage incomplete");
-            if (state === "done-empty") await expect(page.locator(".mail-empty")).toBeVisible();
+            if (state === "partial") {
+              await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
+              await expect(page.getByRole("link", { name: "Retry" })).toBeVisible();
+            }
+            if (state === "filtered") {
+              await expect(page.locator(".mail-options[data-filtered]")).toBeVisible();
+              await expect(page.locator(".coverage")).toContainText("shop / orders");
+              await expect(page.getByRole("link", { name: "Clear", exact: true })).toBeVisible();
+            }
+            if (state === "done-empty" || state === "empty") await expect(page.locator(".mail-empty")).toBeVisible();
             await still(state);
           }
         }

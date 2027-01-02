@@ -93,7 +93,7 @@ test.describe("ordinary inbox without script", () => {
     page.on("websocket", () => sockets++);
     await signIn(page);
     await page.reload();
-    await expect(page.getByText("Filters", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Filters", { exact: true })).toBeVisible();
     expect(sockets).toBe(0);
   });
 });
@@ -261,7 +261,9 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
       const coverage = page.locator(".coverage");
       await expect(coverage).not.toContainText(/1 unread|Known workspaces|shop|refused/, { timeout: 1000 });
       await expect(page.locator('option[value="shop"]')).toHaveCount(0);
-      await expect(coverage).toContainText(scenario === "partial access" ? "Coverage incomplete" : "Checking");
+      await expect(coverage).toContainText(
+        scenario === "partial access" ? "Some workspaces haven’t answered" : "Checking",
+      );
       await expect(page.locator(".mail-row")).toHaveCount(0);
       await expect(page.locator(".mail-detail")).toBeHidden();
       await expect(page.locator(".mail-list")).toBeVisible();

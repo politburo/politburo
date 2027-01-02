@@ -49,13 +49,19 @@ function Time({
   if (!mail.time) return <span id={id}>Time unavailable</span>;
   return (
     <time id={id} datetime={mail.time} data-full={full ? "yes" : "no"}>
-      {full ? mail.time.slice(0, 19).replace("T", " ") : clock ? mail.time.slice(11, 16) : mail.shortTime} UTC
+      {full ? mail.time.slice(0, 19).replace("T", " ") : clock ? mail.time.slice(11, 16) : mail.shortTime}
+      {(!id || mail.shortTime.includes(":")) && " UTC"}
     </time>
   );
 }
 
 export function Preview({ mail }: Props): JSX.Element {
-  const [first, second] = visibleBody(mail.text).split("\n", 2);
+  const [first, ...rest] = visibleBody(mail.text).split("\n");
+  const second = mail.reason
+    ? mail.closed
+      ? "Returned · workspace closed"
+      : "Returned"
+    : [mail.reference && visibleLine(mail.reference), rest.join(" ").trim()].filter(Boolean).join(" · ");
   return (
     <>
       <span class="mail-initial">
@@ -67,20 +73,19 @@ export function Preview({ mail }: Props): JSX.Element {
       <span class="mail-copy">
         <span class="mail-line">
           <span class="mail-sender" data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}>
-            {mail.status === "Returned" && "To "}
+            {mail.status === "Returned" && "→ "}
             {mail.sender}
           </span>
           <span class="mail-site">
             {mail.where}
-            {mail.closed && " · Closed"}
-            {mail.directive && " · Directive"}
+            {!mail.reason && mail.closed && " · Closed"}
+            {!mail.reason && mail.directive && " · Directive"}
           </span>
           <Time mail={mail} id={`time-${mail.id}`} />
           {mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
         </span>
         <b id={`first-${mail.id}`}>{first}</b>
-        <span class="mail-second" id={`second-${mail.id}`}>
-          {mail.reason && <span class="mail-return">Returned{second && " · "}</span>}
+        <span class={mail.reason ? "mail-second mail-return" : "mail-second"} id={`second-${mail.id}`}>
           {second}
         </span>
       </span>

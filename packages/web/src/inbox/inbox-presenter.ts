@@ -5,7 +5,7 @@ import { treePath } from "../workspace-tree/query.ts";
 import type { InboxPage } from "./combined.ts";
 import type { ConversationView } from "./conversation.ts";
 import { presentConversation } from "./conversation-presenter.ts";
-import { letter, shortName } from "./mail-presenter.ts";
+import { letter, listTime, shortName } from "./mail-presenter.ts";
 import { inboxPath, type Scope } from "./query.ts";
 
 export type Choice = { readonly command: string; readonly csrf: Secret<string> };
@@ -42,8 +42,21 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
       : scope;
   const back = inboxPath(navigation);
   const rows = page.entries.map((entry, i) => {
-    const mail = letter(entry, { closed: page.answers.get(entry.workspace)?.closedAt !== undefined, today });
+    const original = letter(entry, { closed: page.answers.get(entry.workspace)?.closedAt !== undefined, today });
+    const mail = { ...original, shortTime: listTime(original.time, today) };
     const to = entry.state === "returned" ? visibleLine(shortName(entry.key)) : undefined;
+    const recipient =
+      entry.state === "returned"
+        ? page.entries.find(
+            (other) =>
+              other.workspace === entry.workspace &&
+              other.topology === entry.topology &&
+              other.state !== "returned" &&
+              other.sender.kind === "position" &&
+              other.sender.position === entry.recipient &&
+              other.currentSenderRole,
+          )?.currentSenderRole
+        : undefined;
     const choice = view.choices.get(entry);
     const listener =
       mail.currentSenderListening === undefined
@@ -54,7 +67,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
     const action = inboxPath(scope, { in: entry.workspace, delivery: entry.delivery });
     const label = mail.status === "New" ? "Open and receive · Opening this New message records receipt" : "Open";
     return {
-      mail: to ? { ...mail, sender: to } : mail,
+      mail: to ? { ...mail, sender: to, ...(recipient ? { currentSenderRole: recipient } : {}) } : mail,
       name: `${label} · ${to ? `To ${to}` : mail.from} · ${mail.where} · ${i + 1}${listener}`,
       action,
       ...(choice ? { choice } : {}),
@@ -78,8 +91,8 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
     ...(view.continuity ? { continuity: view.continuity } : {}),
     owner: view.owner === true,
     ...(page.count.kind === "unavailable" ? {} : { unread: page.count.unread }),
-    coverage: count.coverage,
-    spokenCoverage: count.spoken,
+    badge: count.badge,
+    badgeLabel: count.badgeLabel,
     warning: page.count.kind !== "known",
     workspaces: page.admitted,
     teams: page.admitted.map((name) => ({ name: visibleLine(name), href: treePath(name) })),

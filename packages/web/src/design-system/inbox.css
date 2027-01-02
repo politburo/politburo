@@ -70,9 +70,21 @@
   background: var(--card);
   box-shadow: 0 1px 3px #0002;
 }
+.mail-phone-count {
+  display: none;
+  border-radius: 1em;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 2px 8px;
+  font-size: var(--small);
+}
+@media (max-width: 760px) {
+  .mail-phone-count:not([hidden]) {
+    display: inline-block;
+  }
+}
 .mail-header h1 {
   font-size: max(1.375rem, var(--heading-1));
-  margin-right: auto;
 }
 .mail-header details {
   display: contents;
@@ -113,13 +125,19 @@
 .mail-header summary::-webkit-details-marker {
   display: none;
 }
-.mail-options summary,
 .mail-filters button {
   background: var(--well);
   padding: 0 12px;
   border-radius: var(--pill-radius);
 }
-.mail-options[open] summary {
+.mail-options summary {
+  margin-left: auto;
+  color: var(--text-quiet);
+  border-radius: 50%;
+  min-width: var(--control-height);
+}
+.mail-options[data-filtered] summary {
+  color: var(--link);
   background: var(--to-viewer);
 }
 .mail-help p {
@@ -294,7 +312,7 @@
   min-width: 0;
   flex: 0 1 auto;
 }
-.mail-return {
+.mail-copy .mail-return {
   color: var(--warning);
   font-size: var(--small);
 }

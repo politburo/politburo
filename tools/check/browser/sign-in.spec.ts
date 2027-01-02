@@ -122,9 +122,12 @@ for (const enabled of [true, false]) {
       await page.getByLabel("Help", { exact: true }).click();
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
       if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator(".frame-brand a").click();
-      await page.getByText("Filters", { exact: true }).click();
+      await page.getByLabel("Filters", { exact: true }).click();
       await expect(page.getByRole("option", { name: "browser-scope" })).toHaveCount(1);
-      await expect(page.locator(".coverage")).toContainText(/Known workspaces|Coverage incomplete/);
+      const coverage = page.locator(".coverage");
+      if (await coverage.isVisible())
+        await expect(coverage).toContainText(/Couldn’t reach|Some workspaces haven’t answered|Checking workspaces/);
+      else await expect(page.locator(".mail-empty")).toHaveText("No mail yet");
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();

@@ -101,7 +101,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             const incoming = page.getByRole("button", { name: /Open and receive/ });
             await expect(incoming).toHaveAccessibleName(/Opening this New message records receipt/);
             await expect(incoming).toHaveAccessibleDescription(/UTC The proof is ready\./);
-            await expect(returned.locator(".mail-sender")).toHaveText("To dispatch");
+            await expect(returned.locator(".mail-sender")).toHaveText("→ dispatch");
             await expect(returned.locator(".mail-avatar")).toHaveText("D");
             await expect(returned.locator("button, a")).toHaveCount(0);
           }
@@ -111,13 +111,14 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           }
           if (state === "many") await expect(page.locator("time").first()).toContainText("UTC");
           if (state === "many") await expect(page.locator(".mail-row")).toHaveCount(40);
-          if (state === "empty") await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+          if (state === "empty") await expect(page.locator(".coverage")).toBeHidden();
           if (state === "partial") {
-            await expect(page.locator(".coverage")).toContainText("1 unread subtotal · Coverage incomplete");
-            await expect(page.locator(".coverage")).toContainText("Unconfirmed · studio");
+            await expect(page.locator(".frame-count")).toHaveText("1 subtotal");
+            await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
           }
           if (state === "discovering") {
-            await expect(page.locator(".coverage")).toContainText("0 unread subtotal · Coverage incomplete");
+            await expect(page.locator(".frame-count")).toHaveText("0 subtotal");
+            await expect(page.locator(".coverage")).toContainText("Some workspaces haven’t answered");
             await expect(page.locator("body")).not.toContainText("studio");
           }
           if (state === "revoked") {
@@ -164,7 +165,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (state === "older") {
             await page.getByRole("link", { name: "Older" }).click();
             await expect(page).toHaveURL(`${baseURL}/gallery/inbox/older`);
-            await expect(page.locator(".coverage")).toContainText("2 unread · Known workspaces");
+            await expect(page.locator(".frame-count")).toHaveText("2");
           } else await page.goto(`/${state}`);
           if (state === "many-selected" && viewport.width === 1366)
             await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
