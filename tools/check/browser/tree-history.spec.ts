@@ -51,7 +51,7 @@ for (const enabled of [true, false]) {
       await expect(messages).toHaveText(["First copy", "Replacement copy", "Answer to lead"]);
       if (enabled) await expect(page.locator(`#position-${position}`)).toBeFocused();
       await page.setViewportSize({ width: 320, height: 640 });
-      await expect(pane).toContainText(position);
+      await expect(pane.getByRole("link", { name: "Position details" })).toHaveAttribute("href", new RegExp(position));
       await expect(pane.locator("article strong").filter({ hasText: "New" })).toHaveCount(2);
       await fits();
       await page.getByRole("link", { name: "Back to teams" }).click();
@@ -74,6 +74,16 @@ for (const enabled of [true, false]) {
       await expect(messages).toHaveCount(50);
       await expect(messages.first()).toHaveText("Note-1 proof");
       await fits();
+      const newest = messages.last();
+      if (enabled) {
+        await expect(newest).toBeInViewport();
+        await expect(pane.locator("article time").first()).not.toContainText("UTC");
+        await expect(pane.locator(".incoming .mail-avatar:visible")).toHaveCount(1);
+      } else {
+        await pane.getByRole("link", { name: "Jump to newest message" }).click();
+        await expect(newest).toBeInViewport();
+        await expect(pane.locator("article time").first()).toContainText("UTC");
+      }
       const older = pane.getByText("Older", { exact: true });
       const href = await older.getAttribute("href");
       const bounds = new URL(href ?? "", origin).searchParams.get("history")?.split(":");
@@ -145,3 +155,29 @@ for (const enabled of [true, false]) {
     });
   });
 }
+
+test("a tall position header leaves keyboard focus in view at double text", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  await page.route("**/gallery.css", async (route) => {
+    const response = await route.fetch();
+    return route.fulfill({
+      response,
+      body: `${await response.text()}\n:root{--text-size:32px;--text-small:26px;--heading-1:34px;--heading-2:32px}`,
+    });
+  });
+  await page.goto("/gallery/teams?workspace=shop&with=me&topology=publishing&position=desk-9");
+  const actions = page.locator(".tree-history article summary");
+  await expect(page.locator("body")).toHaveCSS("font-size", "32px");
+  await actions.last().focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(actions.first()).toBeFocused();
+  await expect
+    .poll(() =>
+      actions.first().evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return node.contains(hit);
+      }),
+    )
+    .toBe(true);
+});

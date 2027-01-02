@@ -1,7 +1,7 @@
 import { type TreePosition, type TreeTopology, visibleLine, type WorkspaceTree } from "@politburo/core";
 import type { Branch, Row, TreeModel, TreeSend } from "../design-system/workspace-tree.tsx";
 import type { BrowserConversation } from "../inbox/conversation.ts";
-import { presentExchange } from "../inbox/exchange-presenter.ts";
+import { addressColour, presentExchange } from "../inbox/exchange-presenter.ts";
 import { inboxPath } from "../inbox/query.ts";
 import { type TreeQuery, treePath, withMePath } from "./query.ts";
 
@@ -32,6 +32,13 @@ function warning(p: TreePosition, at: number) {
   if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d`;
   if (minutes >= 60) return `${Math.floor(minutes / 60)}h`;
   return minutes ? `${minutes}m` : "<1m";
+}
+function elapsed(at: number, heard: number): string {
+  const seconds = Math.max(0, Math.floor((at - heard) / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
 }
 function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
   const index = t.roles.findIndex((role) => role.name === p.role);
@@ -71,6 +78,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     unread: p.unread,
     unfinished: p.takenUnfinished,
     asked: p.state === "retired" ? "Unavailable" : p.lastAskedAt === undefined ? "Never asked" : time(p.lastAskedAt),
+    ...(p.lastHeardAt === undefined ? {} : { heardAgo: elapsed(view.tree.at, p.lastHeardAt) }),
     heard: p.state === "retired" ? "Unavailable" : p.lastHeardAt === undefined ? "Never heard" : time(p.lastHeardAt),
     drain: p.drainEndsBy === undefined ? undefined : time(p.drainEndsBy),
     retired: p.retiredIn !== undefined,
@@ -188,7 +196,20 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
         : before
           ? `No older messages with ${subject}.`
           : `No messages with ${subject}.`,
-    messages: entries.map((entry) => presentExchange(entry, visibleLine(`${workspace} / ${entry.topology}`), today)),
+    messages: entries.map((entry) => {
+      const peer = entry.direction === "incoming" ? entry.sender : entry.to;
+      const colour =
+        selected?.held &&
+        entry.topology === topology &&
+        (peer.kind === "session" || peer.kind === "position") &&
+        peer.position === selected.id
+          ? selected.colour
+          : addressColour(entry, entries);
+      return {
+        ...presentExchange(entry, visibleLine(`${workspace} / ${entry.topology}`), today),
+        ...(colour ? { addressColour: colour } : {}),
+      };
+    }),
   };
 }
 export function presentTree(view: TreeView): TreeModel {

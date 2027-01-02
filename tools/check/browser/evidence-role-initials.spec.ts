@@ -87,7 +87,7 @@ test("sender colours follow the same position through opening, Details and widen
         await open.press("Enter");
         const selected = page.locator("#selected-copy");
         await expect(selected.locator(".mail-avatar")).toHaveCSS("background-color", colour);
-        await expect(page.locator(".thread .mail-avatar")).toHaveText(["D", "D"]);
+        await expect(page.locator(".thread article .mail-avatar")).toHaveText(["D", "D"]);
         if (record) await page.waitForTimeout(2000);
         const earlier = page.locator(".thread-item").filter({ hasText: "Please confirm the paper size." });
         await expect(earlier.locator("footer strong")).toHaveText("New");
@@ -118,7 +118,7 @@ test("sender colours follow the same position through opening, Details and widen
         await capture("details");
         if (viewport !== phone) continue;
         await page.getByRole("link", { name: "Everything with me in orders" }).press("Enter");
-        const initials = page.locator(".thread .mail-avatar");
+        const initials = page.locator(".thread article .mail-avatar");
         await expect(initials).toHaveText(["D", "D", "P"]);
         await expect(initials.last()).toHaveCSS(
           "background-color",

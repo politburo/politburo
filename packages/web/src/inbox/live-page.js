@@ -179,9 +179,9 @@ export function watchPage(root, times) {
     // A bulk receipt keeps the exact set the reader saw on navigation.
     // A hint must never silently add new messages to that action.
     if (thread && replacement) {
-      const receipt = thread.querySelector(".thread-bar form");
+      const receipt = thread.querySelector(".thread-bar form[data-receipt]");
       if (receipt) {
-        replacement.querySelector(".thread-bar form")?.remove();
+        replacement.querySelector(".thread-bar form[data-receipt]")?.remove();
         replacement.querySelector(".thread-bar").append(receipt);
       }
       const notice = thread.querySelector(':scope > p[role="status"]');

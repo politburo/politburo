@@ -1,0 +1,300 @@
+.inbox .message-inner:has(.thread),
+.workspace-tree .tree-history {
+  max-width: none;
+  padding: 0;
+  overflow: visible;
+  --small: max(var(--text-small), 0.8125rem);
+  --row-type: max(0.9375rem, calc(var(--text-size) - 1px));
+}
+.thread > :not(.thread-bar),
+.tree-history [data-tree-send] {
+  box-sizing: border-box;
+  width: min(100%, 820px);
+  margin-inline: auto;
+  padding-inline: clamp(10px, 2vw, 20px);
+}
+.thread-bar,
+.tree-history .thread-bar {
+  box-sizing: border-box;
+  min-height: 60px;
+  gap: 9px 11px;
+  background: var(--page);
+  padding: 7px 12px;
+}
+.thread-bar .thread-face {
+  width: 36px;
+  height: 36px;
+  font-size: 1em;
+  position: relative;
+  margin: 0;
+}
+.thread-dot {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+  background: var(--page);
+  border: 2px solid var(--warning);
+  box-shadow: 0 0 0 2px var(--page);
+}
+.thread-dot[data-listening="yes"] {
+  background: var(--present);
+  border-color: var(--present);
+}
+.thread-bar h2,
+.thread-bar p {
+  margin: 0;
+  font-size: 1em;
+}
+.thread-bar h2 span,
+.thread-scope,
+.thread-day {
+  font-size: var(--small);
+  color: var(--text-quiet);
+  font-weight: 400;
+}
+.thread-info {
+  font-size: 22px;
+  min-width: 44px;
+  justify-content: center;
+  text-decoration: none;
+}
+.thread-bar > div {
+  min-width: 0;
+  flex: 1 1 7em;
+}
+.thread-bar form {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+}
+.thread-bar form[data-receipt] {
+  flex-basis: 100%;
+  justify-content: center;
+}
+.thread-bar form[data-receipt] button {
+  border: none;
+  background: var(--well);
+  border-radius: var(--pill-radius);
+}
+.thread-day {
+  text-align: center;
+  margin-block: 12px;
+}
+.thread .thread-item {
+  margin-block: 14px 0;
+}
+.thread .thread-item[data-same]:has(> .thread-day[hidden]) {
+  margin-top: 2px;
+}
+.thread-item[data-same]:has(> .thread-day[hidden]) .mail-avatar {
+  visibility: hidden;
+}
+.thread .thread-item article {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.thread .thread-item article#message {
+  outline: none;
+  border-radius: 0;
+}
+.thread article#message .bubble {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.thread article#message:focus-visible:not([autofocus]) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.thread .thread-item article.incoming footer {
+  order: -1;
+  margin-inline: 37px 0;
+}
+.thread .mail-address {
+  color: var(--sender, var(--text-quiet));
+  font-weight: 600;
+}
+.thread-spoken {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.thread .mail-content {
+  margin-block: 0;
+}
+.thread footer > span {
+  min-width: 0;
+}
+.thread footer .new-dot {
+  display: inline-block;
+  margin-inline-start: 5px;
+}
+.thread .thread-scope a {
+  color: inherit;
+}
+.thread .thread-day {
+  margin-block: 8px;
+}
+.thread-bar .thread-face {
+  flex-shrink: 0;
+}
+.thread .thread-item article footer {
+  order: 2;
+  align-items: flex-start;
+  gap: 7px 4px;
+}
+.thread article footer strong {
+  font-weight: 400;
+}
+.thread .thread-item article summary {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 32px;
+  padding: 0;
+  margin: 0;
+  text-decoration: none;
+  color: var(--text-quiet);
+  cursor: pointer;
+}
+
+.thread .thread-item article summary:hover {
+  background: var(--well);
+  border-radius: 16px;
+}
+#newest-copy {
+  scroll-margin-bottom: 8px;
+}
+@media (max-width: 760px) {
+  .thread-bar {
+    gap: 8px;
+    padding-inline: 8px;
+  }
+  .thread .thread-item article summary {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .thread-bar p {
+    flex-basis: 100%;
+    font-size: var(--small);
+  }
+}
+.mail-detail[data-held-header] .thread-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.thread .mail-address[data-role-colour="1"] {
+  --sender: var(--role-1);
+}
+.thread .mail-address[data-role-colour="2"] {
+  --sender: var(--role-2);
+}
+.thread .mail-address[data-role-colour="3"] {
+  --sender: var(--role-3);
+}
+.thread .mail-address[data-role-colour="4"] {
+  --sender: var(--role-4);
+}
+.thread .mail-address[data-role-colour="5"] {
+  --sender: var(--role-5);
+}
+.thread .mail-address[data-role-colour="6"] {
+  --sender: var(--role-6);
+}
+.thread .mail-address[data-role-colour="7"] {
+  --sender: var(--role-7);
+}
+.thread .mail-address[data-role-colour="8"] {
+  --sender: var(--role-8);
+}
+
+.thread .thread-item footer > form {
+  display: flex;
+  margin-inline-start: 6px;
+}
+.thread-item footer details[open]::details-content {
+  margin: 0;
+}
+.thread .thread-item footer:has(> form) {
+  row-gap: 8px;
+}
+
+#position-detail:has(.tree-history) {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.workspace-tree .tree-history {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.tree-history .thread {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.tree-history [data-tree-send] {
+  margin-block: 0;
+  max-height: 48dvh;
+  overflow: auto;
+}
+.tree-history .thread > p,
+.tree-history .thread > a:not([hidden]) {
+  display: block;
+}
+.tree-history .thread > a:not([hidden]) {
+  text-align: center;
+}
+#position-detail:not([data-held-header]) .tree-history {
+  flex: none;
+}
+#position-detail:not([data-held-header]) .tree-history .thread {
+  overflow: visible;
+  flex: none;
+}
+#position-detail:not([data-held-header]) .tree-history [data-tree-send] {
+  max-height: none;
+  overflow: visible;
+}
+
+.thread .mail-line-facts {
+  max-width: calc(100% - 49px);
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+.thread .thread-item article summary {
+  align-self: stretch;
+}
+.thread .mail-line-facts small {
+  font-size: inherit;
+}
+@media (max-width: 760px) {
+  .thread .mail-line-facts {
+    padding-block: 11px;
+  }
+}
+
+#position-detail .tree-actions,
+.tree-history .thread-bar {
+  flex-shrink: 0;
+}
+#position-detail .tree-history article {
+  max-width: none;
+}
+#position-detail .tree-history details summary {
+  padding-block: 0;
+}
+/* When retry wraps, its gap starts at the foot of the whole facts line. */
+.thread .thread-item footer:has(> form) details:not([open]) {
+  display: grid;
+  align-self: stretch;
+}

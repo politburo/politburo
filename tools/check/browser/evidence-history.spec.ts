@@ -111,7 +111,7 @@ test("With me from a team, an empty search, Older and a position", async ({ brow
         }
         await page.locator("#position-proofreader").click();
 
-        await expect(pane).toContainText("Position ID");
+        await expect(pane.getByRole("link", { name: "Position details" })).toHaveAttribute("href", /proofreader/);
         await still("position");
         if (width !== 390) continue;
         await back.click();

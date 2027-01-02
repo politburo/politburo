@@ -279,8 +279,14 @@ function withThread() {
   };
 }
 function threadForm(html: string, label: string) {
-  for (const match of html.matchAll(/<form method="post" action="([^"]+)">([\s\S]*?)<\/form>/g)) {
-    if (match[1] && match[2]?.includes(`>${label}</button>`))
+  for (const match of html.matchAll(/<form method="post" action="([^"]+)"(?: data-receipt="")?>([\s\S]*?)<\/form>/g)) {
+    if (
+      match[1] &&
+      (match[2]?.includes(`>${label}</button>`) ||
+        (label === "Mark new messages received" &&
+          match[2]?.includes(`aria-label="${label}"`) &&
+          match[2].includes("new · Mark received</button>")))
+    )
       return { path: match[1].replaceAll("&amp;", "&"), body: choice(match[2]) };
   }
   throw new Error("No matching conversation action");
@@ -336,7 +342,7 @@ it("keeps Done separate, binds every form to its displayed request and uses a re
   const { read, post, inboxFor, chooseMail, finishMail, session } = fixture(["known"]);
   inboxFor.mockResolvedValue(withThread());
   const html = await read(selectedPath);
-  const form = threadForm(html, "Done with this message");
+  const form = threadForm(html, "Mark done");
   for (const path of [
     form.path.replace("known", "other"),
     form.path.replace("copy", "other"),
@@ -489,7 +495,7 @@ it("resets only history on widening and carries the scope through paging and rec
   const listBoundary = `&before=known:${"a".repeat(64)}:100:10`;
   const history = `&history=${older.scope}:4:2`;
   const narrow = await read(selectedPath + listBoundary + history);
-  const link = /href="([^"]+)">\s*Everything with me in original/.exec(narrow)?.[1];
+  const link = /href="([^"]+)" aria-label="Everything with me in original">known \/ original/.exec(narrow)?.[1];
   if (!link) throw new Error("Missing wider view");
   const wider = new URL(link.replaceAll("&amp;", "&"), origin);
   expect(wider.searchParams.has("history")).toBe(false);

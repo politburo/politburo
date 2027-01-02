@@ -323,8 +323,8 @@ for (const enabled of [true, false]) {
         expect(posts).toBe(sentPosts);
       }
       await page
-        .locator("#selected-copy")
-        .getByRole("button", { name: /Done with this message/ })
+        .locator(".thread-bar")
+        .getByRole("button", { name: /Mark done/ })
         .click();
       await expect(page.locator("#selected-copy")).toContainText("Done with message");
       // Done loads a new document. This scripted loss case depends on the
@@ -374,8 +374,12 @@ for (const enabled of [true, false]) {
       const thread = page.locator(".thread");
       await expect(thread.locator(".thread-item")).toHaveCount(3);
       expect((await page.locator("body").allInnerTexts()).some((text) => text.includes(position))).toBe(false);
-      await expect(thread.locator("article header")).toHaveText(["app/lead → you", "app/lead → you", "You → app/lead"]);
-      await expect(thread.locator(".mail-avatar")).toHaveText(["L", "L"]);
+      await expect(thread.locator("article .mail-address")).toHaveText([
+        "app/lead → you",
+        "app/lead → you",
+        "→ app/lead",
+      ]);
+      await expect(thread.locator("article .mail-avatar")).toHaveText(["L", "L"]);
       await expect(thread.locator("details").first()).toContainText("Session generation 1");
     });
     test("the recorded position spans generations and widening keeps other mail New", async ({ page }) => {
@@ -434,7 +438,7 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("article", { name: /Chosen message/ })).toBeFocused();
       const detail = page.locator(".mail-detail");
       await expect(detail.locator(".thread-item")).toHaveCount(3);
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
+      await expect(detail.getByRole("button", { name: /Mark done|Done with this message/ })).toHaveCount(1);
       const other = await context.newPage();
       await other.goto(list);
       await other
@@ -450,13 +454,13 @@ for (const enabled of [true, false]) {
       await expect(detail.locator(".thread-scope")).toContainText("Closed");
       await expect(detail.locator(".thread-item").last()).toContainText("Later copy");
       await expect(detail.locator(".thread-item").last()).toContainText("New");
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
+      await expect(detail.getByRole("button", { name: /Mark done|Done with this message/ })).toHaveCount(1);
       await expect(detail.locator("details button")).toHaveCount(2);
       await detail.locator("summary").first().click();
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(2);
+      await expect(detail.getByRole("button", { name: /Mark done|Done with this message/ })).toHaveCount(2);
       await detail
-        .locator("#selected-copy")
-        .getByRole("button", { name: /Done with this message/ })
+        .locator(".thread-bar")
+        .getByRole("button", { name: /Mark done/ })
         .click();
       await expect(detail.getByRole("status")).toContainText("Marked done");
       await expect(detail.locator("#selected-copy strong")).toHaveText("Done with message");
@@ -624,7 +628,30 @@ test("With me opens at the chosen message below a long exchange", async ({ page 
   await expect(chosen).toBeInViewport();
   await expect(page.getByRole("link", { name: "Selected message" })).toHaveCount(0);
   await expect(chosen.locator("details")).toContainText("Session generation 2");
-  await expect(chosen.locator("header")).not.toContainText("generation");
+  await expect(chosen.locator(".mail-address")).not.toContainText("generation");
+});
+
+test("opening a long later reply leaves the chosen article visible below the header", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/gallery/inbox/thread-wide", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replaceAll("The print run starts at noon.", "later ".repeat(450));
+    await route.fulfill({ response, body });
+  });
+  await page.goto("/gallery/inbox/thread-wide");
+  const selected = page.locator("#message");
+  await expect(page.locator(".thread-item").last()).toContainText("later later");
+  await expect(selected).toBeFocused();
+  await expect
+    .poll(() =>
+      selected.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const bar = document.querySelector(".thread-bar")?.getBoundingClientRect();
+        const editor = document.querySelector(".composer")?.getBoundingClientRect();
+        return box.top >= Math.max(0, bar?.bottom ?? 0) && box.bottom <= (editor?.top ?? innerHeight);
+      }),
+    )
+    .toBe(true);
 });
 
 test.describe("delayed inbox frame", () => {

@@ -260,6 +260,9 @@ form.composer {
 .reply-warning {
   color: var(--warning);
 }
+#reference-error {
+  padding-inline: 6px;
+}
 .reply-warning:empty {
   display: none;
 }
