@@ -57,23 +57,29 @@ for (const enabled of [true, false])
           body: `${await response.text()}\n:root{--text-size:32px;--text-small:26px;--heading-1:34px;--heading-2:32px}`,
         });
       });
+      const styled = () => expect(page.locator("body")).toHaveCSS("font-size", "32px");
       await page.goto(`${origin}/workspaces?workspace=${workspace}`);
+      await styled();
       await page.getByText("Teams", { exact: true }).click();
       await page.getByRole("link", { name: workspace, exact: true }).click();
       const list = page.locator(".workspace-tree nav");
       await expect(list).toBeVisible();
-      await expect(page.locator("body")).toHaveCSS("font-size", "32px");
+      await styled();
       await expect(list.getByText("Group · editors")).toBeVisible();
       await expect(list.getByText(/0 of 4 occupied/)).toBeVisible();
       const links = list.locator(".position-link");
       await expect(links).toHaveCount(41);
       const retired = list.locator("summary").filter({ hasText: "Retired positions (1)" });
-      const fits = async () =>
-        expect(
-          await page
-            .locator(".workspace-tree, .workspace-tree nav, #position-detail")
-            .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth + 1)),
-        ).toBe(true);
+      const fits = async () => {
+        await styled();
+        await expect
+          .poll(() =>
+            page
+              .locator(".workspace-tree, .workspace-tree nav, #position-detail")
+              .evaluateAll((nodes) => nodes.length === 3 && nodes.every((n) => n.scrollWidth <= n.clientWidth + 1)),
+          )
+          .toBe(true);
+      };
       await fits();
       for (const i of [39, 40]) {
         if (i === 40) await retired.click();
@@ -103,6 +109,7 @@ for (const enabled of [true, false])
         await page.setViewportSize({ width: 320, height: 760 });
         await expect(detail).toBeVisible();
         await page.goBack();
+        await fits();
         await expect(list).toBeVisible();
         if (enabled) await expect(row).toBeFocused();
       }
@@ -114,12 +121,14 @@ for (const enabled of [true, false])
         await expect(team.locator("summary")).toBeFocused();
         await page.keyboard.press("Enter");
         await current.click();
+        await fits();
         await expect(page.locator("#position-detail")).toBeVisible();
         await page.setViewportSize({ width: 1366, height: 768 });
         await team.locator("summary").click();
         await expect(current).toBeHidden();
         await page.setViewportSize({ width: 320, height: 760 });
         await page.getByRole("link", { name: "Refresh" }).click();
+        await fits();
         await expect(page.locator("#position-detail")).toBeFocused();
         await page.setViewportSize({ width: 1366, height: 768 });
         await expect(current).toHaveAttribute("aria-current", "page");
@@ -135,11 +144,13 @@ for (const enabled of [true, false])
         const next = await call<{ hash: string }>("plan_topology", changed);
         await call("apply_topology", { ...changed, commandId: "replace", baseVersion: 2, planHash: next.hash });
         await page.getByRole("link", { name: "Refresh" }).click();
+        await fits();
         await expect(page.getByText("Position no longer available")).toBeVisible();
         await expect(list.locator("[aria-current]")).toHaveCount(0);
         await expect(team.locator("summary")).toBeFocused();
       }
       await page.getByRole("link", { name: "Inbox", exact: true }).click();
+      await styled();
       await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
     });
   });

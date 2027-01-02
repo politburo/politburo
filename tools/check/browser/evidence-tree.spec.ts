@@ -73,6 +73,10 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
       });
       async function still(name: string) {
         const file = `${name}-${width}-${colorScheme}.png`;
+        await expect(page.locator("body")).toHaveCSS(
+          "font-size",
+          width === 320 ? "32px" : width === 390 ? "16px" : "15px",
+        );
         await page.evaluate(() => document.fonts.ready);
         encodeReplyStill(await page.screenshot(), join(staging, file));
         files.push(file);
@@ -140,6 +144,21 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await still("current-detail");
         await page.goBack();
         await expect(last).toBeFocused();
+        await expect(last).toHaveCSS("outline-style", "solid");
+        const focus = await last.evaluate((row) => {
+          const avatar = row.querySelector(".mail-avatar");
+          if (!avatar) throw new Error("Missing position initial");
+          const ring = getComputedStyle(row);
+          return {
+            clearance:
+              avatar.getBoundingClientRect().left -
+              row.getBoundingClientRect().left +
+              Number.parseFloat(ring.outlineOffset),
+            overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        });
+        expect(focus.clearance).toBeGreaterThanOrEqual(0);
+        expect(focus.overflow).toBe(0);
         await still("current-return");
         const retired = tree.locator("summary").filter({ hasText: "Retired positions" });
         await retired.focus();
