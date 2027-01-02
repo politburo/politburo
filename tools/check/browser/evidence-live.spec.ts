@@ -9,10 +9,10 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
   baseURL,
   request,
 }, info) => {
-  test.setTimeout(180000);
+  test.setTimeout(360000);
   if (!baseURL) throw new Error("Missing gallery");
   async function sample(state: string) {
-    const response = await request.get(`/gallery/inbox/${state}`, { maxRedirects: 0 });
+    const response = await request.get(`/gallery/${state}`, { maxRedirects: 0 });
     const html = await response.text();
     if (
       !response.ok() ||
@@ -22,27 +22,33 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       throw new Error("Unexpected live sample");
     return html;
   }
-  const empty = await sample("empty");
-  const filled = await sample("filtered");
+  const empty = await sample("inbox/live-empty");
+  const filled = await sample("inbox/live-row");
+  const thread = await sample("reply/live-thread");
+  const additional = await sample("reply/live-arrival");
   const staging = info.outputPath("staging");
   mkdirSync(staging, { recursive: true });
   const files: string[] = [];
   const phone = { width: 390, height: 844 };
   for (const viewport of [phone, { width: 320, height: 640 }, { width: 1366, height: 768 }])
     for (const colorScheme of ["light", "dark"] as const) {
-      const record = viewport === phone;
+      const record = viewport.width !== 320;
       const context = await browser.newContext({
         baseURL,
         viewport,
         colorScheme,
         serviceWorkers: "block",
-        ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: phone } } : {}),
+        ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
       });
       const page = await context.newPage();
       const video = page.video();
       let socket: WebSocketRoute | undefined;
       let live = false;
       let prior = false;
+      let incomplete = false;
+      let oversized = false;
+      let conversation = false;
+      let arrival = false;
       let arrived = false;
       let failure = false;
       let revoked = false;
@@ -63,10 +69,11 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (url.pathname.startsWith("/assets/") || url.pathname === "/gallery.css") return route.continue();
         if (url.pathname !== "/workspaces") return route.abort();
         const action = url.searchParams.get("live");
+        if (action === "open" && oversized) return route.fulfill({ status: 409 });
         if (action === "open")
           return route.fulfill({
             json: {
-              coverage: "known",
+              coverage: incomplete ? "subtotal" : "known",
               continuity: "gallery",
               form: { page: "example", revision: 0, csrf: "" },
               refresh: "/workspaces?live=refresh",
@@ -82,30 +89,39 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
               parentProof: "",
               workspace: "shop",
               form: { page: "example", revision: parent + 1, csrf: "" },
-              rows: arrived && !revoked ? [{ workspace: "shop", delivery: "one" }] : [],
-              unread: arrived && !revoked ? 1 : 0,
+              rows:
+                arrived && !revoked
+                  ? [
+                      ...(arrival ? [{ workspace: "shop", delivery: "cover" }] : []),
+                      { workspace: "shop", delivery: "one" },
+                    ]
+                  : [],
+              unread: arrived && !revoked ? (conversation && arrival ? 2 : 1) : 0,
               empty: !arrived || revoked,
-              warning: false,
+              warning: incomplete,
               refresh: false,
               removed: revoked,
-              fragment: arrived && !revoked ? filled : empty,
+              fragment: conversation ? (arrival ? additional : thread) : arrived && !revoked ? filled : empty,
             },
           });
         }
+        if (req.method() === "POST") {
+          conversation = true;
+          if (req.postData() !== "command=&csrf=") return route.abort();
+        }
+        const document = conversation ? thread : prior || (arrived && !revoked) ? filled : empty;
         return route.fulfill({
           contentType: "text/html",
           body: live
-            ? empty.replace('data-controller="inbox"', 'data-controller="inbox" data-reader="gallery"')
-            : prior
-              ? filled
-              : empty,
+            ? document.replace('data-controller="inbox"', 'data-controller="inbox" data-reader="gallery"')
+            : document,
         });
       });
       async function still(name: string) {
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-        if (viewport !== phone) return;
-        if (record) await page.waitForTimeout(1650);
-        const file = `live-${name}-${colorScheme}.png`;
+        if (viewport.width === 320) return;
+        if (record) await page.waitForTimeout(1300);
+        const file = `live-${viewport === phone ? "" : "desktop-"}${name}-${colorScheme}.png`;
         encodeReplyStill(await page.screenshot(), join(staging, file));
         files.push(file);
       }
@@ -116,6 +132,10 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
             await page.locator(".coverage").evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize)),
           ).toBeGreaterThanOrEqual(25);
         await still("before");
+        prior = true;
+        await page.reload();
+        await still("prior-row");
+        prior = false;
         live = true;
         await page.reload();
         const status = page.locator("#status");
@@ -135,24 +155,66 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await page.keyboard.press("Enter");
         await expect(status).toContainText("Current at");
         await still("reconnected");
+        incomplete = true;
+        await page.reload();
+        await expect(status).toContainText("Coverage incomplete");
+        await still("incomplete");
+        incomplete = false;
+        await retry.click();
+        await expect(status).toContainText("Current at");
+        await page.locator(".mail-row button").click();
+        await expect(page.locator(".mail-detail")).toBeVisible();
+        await expect(status).toContainText("Current at");
+        const draft = page.locator(".composer textarea");
+        await draft.fill("Please use matte paper.");
+        await still("conversation");
+        await page.getByText("Add a reference", { exact: true }).click();
+        await draft.focus();
+        arrival = true;
+        socket?.send("changed");
+        const newer = page.locator("[data-newer]");
+        await expect(newer).toBeVisible();
+        await still("newer");
+        await page.getByText("Add a reference", { exact: true }).click();
+        await newer.click();
+        await expect(page.locator(".mail-detail")).toContainText("The cover is ready");
+        await expect(draft).toHaveValue("Please use matte paper.");
+        await expect(page.locator(".mail-detail time").last()).not.toHaveText(/ UTC$/);
+        await page.locator(".mail-detail").evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
+        await still("following");
         revoked = true;
         socket?.send("changed");
         await expect(page.locator(".mail-row")).toHaveCount(0);
         await still("removed");
-        live = false;
-        prior = true;
-        await page.reload();
-        await still("prior-row");
+        oversized = true;
+        await page.evaluate(() => {
+          window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+          window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        });
+        const fallback = page.getByRole("link", { name: "Reload inbox" });
+        await expect(fallback).toBeVisible();
+        await fallback.focus();
+        await still("fallback");
       } finally {
         await context.close();
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        const name = colorScheme === "light" ? "live" : "live-dark";
+        const name =
+          viewport === phone
+            ? colorScheme === "light"
+              ? "live"
+              : "live-dark"
+            : colorScheme === "light"
+              ? "live-wide"
+              : "live-wide-dark";
         await video.saveAs(info.outputPath(`${name}.webm`));
         encodeJourney(info.outputPath(`${name}.webm`), staging, name);
+        files.push(`${name}.webm`, `${name}.gif`);
       }
     }
-  checkEvidence(staging, [...files, "live.webm", "live.gif", "live-dark.webm", "live-dark.gif"]);
+  checkEvidence(staging, files);
   renameSync(staging, info.outputPath("shown"));
 });

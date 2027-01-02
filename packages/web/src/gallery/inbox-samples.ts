@@ -76,6 +76,8 @@ export const inboxSamples: readonly string[] = [
   "discovering",
   "reader",
   "filled",
+  "live-row",
+  "live-empty",
   "empty",
   "error",
   "selected",
@@ -118,7 +120,7 @@ export function sampleInbox(state: string): InboxView {
   if (state.startsWith("thread")) return sampleConversation(state);
   const many = state === "many" || state === "many-selected";
   const discovering = state === "discovering";
-  const empty = state === "empty" || discovering;
+  const empty = state === "empty" || state === "live-empty" || discovering;
   const received = state === "selected" || state === "received";
   const entry: PersonalMail = {
     ...example,
@@ -132,7 +134,7 @@ export function sampleInbox(state: string): InboxView {
       : {}),
     ...(state === "long" ? { body: "W".repeat(16000), workspace: "s".repeat(64) } : {}),
   };
-  const single = many || ["filtered", "older", "long"].includes(state);
+  const single = many || state.startsWith("live-") || ["filtered", "older", "long"].includes(state);
   const names = single ? [entry.workspace] : [entry.workspace, "studio"];
   let inbox = new Inbox({
     scope: { before: new Map() },

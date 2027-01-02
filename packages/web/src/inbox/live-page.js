@@ -32,6 +32,7 @@ export function watchPage(root, times) {
       const doc = pendingDetail;
       pendingDetail = undefined;
       updateDetail(doc);
+      times();
     }
     newer.hidden = !pendingDetail;
   };
