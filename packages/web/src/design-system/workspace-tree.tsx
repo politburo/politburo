@@ -2,7 +2,17 @@ import type { JSX } from "hono/jsx/jsx-runtime";
 
 import { type MailProps, Message } from "./mail.tsx";
 
+import { Reply, type ReplyView } from "./reply.tsx";
+
+export type TreeSend = {
+  form: ReplyView | undefined;
+  direct: boolean;
+  latest: string;
+  alternate: string | undefined;
+  unconfirmed: boolean;
+};
 type Thread = {
+  send?: TreeSend & { numbered: boolean; closed: boolean };
   title: string;
   branch: string;
   toggle: { included: boolean; href: string } | undefined;
@@ -179,6 +189,38 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
     </article>
   );
 }
+function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }): JSX.Element {
+  const { form, alternate, numbered, closed } = send;
+  return (
+    <section data-tree-send="" aria-label="New message">
+      <h3>Write to {row.path}</h3>
+      {form && (
+        <p>
+          {numbered
+            ? "Position · A later holder can receive this message."
+            : `Only ${form.label}. A replacement won’t receive this message.`}
+        </p>
+      )}
+      {closed && form && !form.readOnly && <p role="status">Workspace closed. Your message will wait for reopening.</p>}
+      {send.unconfirmed && <p role="status">Send unconfirmed. Check the result before sending again.</p>}
+      {form ? (
+        <Reply model={form} send={send} />
+      ) : (
+        <p>{numbered ? "This position cannot receive a message." : "No current session is available to message."}</p>
+      )}
+      {form?.readOnly && (
+        <a class="tree-thread" href={send.latest}>
+          Choose a recipient again
+        </a>
+      )}
+      {alternate && !form?.readOnly && (
+        <a class="tree-thread" href={alternate}>
+          {numbered ? "Back to current session" : "Write to the position instead"}
+        </a>
+      )}
+    </section>
+  );
+}
 function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): JSX.Element {
   return (
     <div class="tree-history mail-detail">
@@ -215,6 +257,7 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
           <Message key={mail.id} mail={mail} thread={{ current: false, done: undefined, retry: undefined }} />
         ))}
       </div>
+      {t.send && row && <Composer send={t.send} row={row} />}
     </div>
   );
 }

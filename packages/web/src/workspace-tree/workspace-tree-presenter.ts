@@ -1,11 +1,15 @@
 import { type TreePosition, type TreeTopology, visibleLine, type WorkspaceTree } from "@politburo/core";
-import type { Branch, Row, TreeModel } from "../design-system/workspace-tree.tsx";
+import type { Branch, Row, TreeModel, TreeSend } from "../design-system/workspace-tree.tsx";
 import type { BrowserConversation } from "../inbox/conversation.ts";
 import { presentExchange } from "../inbox/exchange-presenter.ts";
 import { inboxPath } from "../inbox/query.ts";
 import { type TreeQuery, treePath, withMePath } from "./query.ts";
 
-export type TreeView = TreeQuery & { tree: WorkspaceTree & { conversation?: BrowserConversation }; workspace: string };
+export type TreeView = TreeQuery & {
+  send?: TreeSend | undefined;
+  tree: WorkspaceTree & { conversation?: BrowserConversation };
+  workspace: string;
+};
 function time(value: number) {
   return new Date(value)
     .toISOString()
@@ -146,6 +150,9 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
   const subject = selected ? "this position" : team ? "this team" : topology ? "this topology" : "this workspace";
   const today = new Date(tree.at).toISOString().slice(0, 10);
   return {
+    ...(view.send && selected && !selected.retired && !before
+      ? { send: { ...view.send, numbered: view.address === "position", closed: tree.closedAt !== undefined } }
+      : {}),
     title: visibleLine(label),
     branch: team ? `${topology}/${team.path}` : (topology ?? ""),
     toggle: team
