@@ -127,7 +127,11 @@ for (const enabled of [true, false]) {
       const coverage = page.locator(".coverage");
       if (await coverage.isVisible())
         await expect(coverage).toContainText(/Couldn’t reach|Some workspaces haven’t answered|Checking workspaces/);
-      else await expect(page.locator(".mail-empty")).toHaveText("No mail yet");
+      else {
+        await expect(coverage).toHaveAttribute("hidden", "");
+        await expect(page.locator(".frame-count")).not.toContainText("subtotal");
+        await expect(page.locator(".mail-row, .mail-empty").first()).toBeVisible();
+      }
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();
