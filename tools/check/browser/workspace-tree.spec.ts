@@ -60,9 +60,15 @@ for (const enabled of [true, false])
       const styled = () => expect(page.locator("body")).toHaveCSS("font-size", "32px");
       await page.goto(`${origin}/workspaces?workspace=${workspace}`);
       await styled();
-      if ((page.viewportSize()?.width ?? 0) <= 760) await page.getByRole("link", { name: "Menu", exact: true }).click();
+      await page.getByRole("link", { name: "Menu", exact: true }).click();
       await page.getByRole("link", { name: workspace, exact: true }).click();
       const list = page.locator(".workspace-tree nav");
+      await expect(list).toBeVisible();
+      await page.getByRole("link", { name: "Close menu" }).click();
+      await expect(page).toHaveURL(`${origin}/workspaces?workspace=${workspace}`);
+      await expect(page.locator(".mail-list")).toBeVisible();
+      await page.getByRole("link", { name: "Menu", exact: true }).click();
+      await page.getByRole("link", { name: workspace, exact: true }).click();
       await expect(list).toBeVisible();
       await styled();
       await expect(list.getByText("Group · editors")).toBeVisible();

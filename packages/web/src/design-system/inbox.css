@@ -518,12 +518,13 @@
     padding-top: 0;
   }
   .mail-header,
-  .thread-bar,
   .message-heading {
     min-height: 60px;
     gap: 0 8px;
   }
   .thread-bar {
+    min-height: 60px;
+    row-gap: 8px;
     padding-bottom: 0;
   }
   .mail-header {

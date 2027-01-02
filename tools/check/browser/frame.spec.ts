@@ -60,3 +60,14 @@ test("the menu has its own address and leaves mail, drafts and scroll alone", as
     await expect(text).toHaveValue("Save this reply");
   }
 });
+
+test("browser Back focuses the visible menu opener", async ({ page }) => {
+  for (const path of ["inbox/filled", "inbox/selected", "reply/write", "teams?position=proofreader"]) {
+    await page.goto(`/gallery/${path}`);
+    const opener = page.getByRole("link", { name: "Menu", exact: true });
+    await opener.press("Enter");
+    await expect(page.locator("#sidebar")).toBeVisible();
+    await page.goBack();
+    await expect(opener).toBeFocused();
+  }
+});

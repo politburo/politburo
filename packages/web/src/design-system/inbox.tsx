@@ -190,8 +190,8 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                       <Menu detail />
                       <a
                         class="mail-back"
-                        aria-label="Back to inbox"
                         href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}
+                        aria-label="Back to inbox"
                       >
                         Back
                       </a>

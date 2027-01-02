@@ -36,7 +36,7 @@ export function bundledAssetsModule(): string {
   const turbo = packageFile("@hotwired/turbo", "dist/turbo.es2017-esm.js");
   const stimulus = packageFile("@hotwired/stimulus", "dist/stimulus.js");
   function controllers(...files: string[]) {
-    return ["design-system/reply-controller.js", ...files]
+    return ["design-system/frame.js", "design-system/reply-controller.js", ...files]
       .map((file) => readFileSync(join(PACKAGE, "../web/src", file), "utf8"))
       .join("\n")
       .replace("./stimulus.js", `/assets/stimulus-${hash(stimulus.body)}.js`);
