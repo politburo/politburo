@@ -1,4 +1,4 @@
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   appliedTopologyAnswer,
@@ -88,6 +88,37 @@ async function listener(name: string) {
       ),
   };
 }
+// Initial apply schedules a membership report. Drain each one before the
+// directory scan and check the actual state even if the alarm ran itself.
+async function settle(names: readonly string[], directory: Awaited<ReturnType<typeof session>>["directory"]) {
+  for (const name of names) {
+    const stub = workspace(name);
+    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(state.storage.sql.exec("SELECT 1 FROM due WHERE kind='membership'").toArray()).toHaveLength(0);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  }
+  // A scan can take several batches. Fail on a stuck alarm instead of
+  // turning a setup fault into an unbounded measurement.
+  for (let left = names.length + 2; left > 0; left--) {
+    if (!(await runDurableObjectAlarm(directory))) break;
+  }
+  await runInDurableObject(directory, async (_, state) => {
+    const sql = state.storage.sql;
+    expect(sql.exec("SELECT scanned FROM inbox_fill WHERE singleton=1").one().scanned).toBe(1);
+    expect(sql.exec("SELECT 1 FROM inbox_report WHERE state='pending'").toArray()).toHaveLength(0);
+    const reported = new Set(
+      sql
+        .exec("SELECT workspace FROM inbox_report WHERE state='reported'")
+        .toArray()
+        .map((row) => row.workspace),
+    );
+    for (const name of names) expect(reported.has(name)).toBe(true);
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+}
+
 it("admits a signed-in reader at the exact origin and resumes the socket after eviction", async () => {
   const name = "pages-reader";
   await apply(name);
@@ -288,6 +319,10 @@ if (mode === "hour" || mode === "short")
           }
         }
       }
+      await settle(
+        rows.map((row) => row.name),
+        directory,
+      );
       const current = await directory.startPage(upgrade());
       if (!current || current.expiry < Date.now() + 3700000) throw new Error("Session too short for measurement");
       const holds = await Promise.all(rows.map((row) => row.agent.hold()));
@@ -316,7 +351,10 @@ if (mode === "hour" || mode === "short")
       }
       await sleep(quiet + duration - performance.now());
       const end = performance.now();
-      console.log("SAMPLE quiet", end - quiet, JSON.stringify(metrics.take()));
+      const silent = metrics.take();
+      console.log("SAMPLE quiet", end - quiet, JSON.stringify(silent));
+      for (const cohort of Object.values(silent)) expect(cohort.alarms).toBe(0);
+      expect(silent.directory?.events ?? 0).toBe(0);
       for (const held of holds) expect(held.socket.readyState).toBe(WebSocket.OPEN);
       // First contact after silence is the actual send. A pool eviction
       // before delivery fails when the object has already become inactive.
