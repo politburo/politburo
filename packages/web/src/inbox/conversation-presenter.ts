@@ -1,8 +1,8 @@
 import { type DeliveryId, visibleLine } from "@politburo/core";
 import type { ThreadItem, ThreadProps } from "../design-system/conversation.tsx";
 import type { MailProps } from "../design-system/mail.tsx";
-import type { ConversationView } from "./conversation.ts";
-import { presentExchange } from "./exchange-presenter.ts";
+import { type ConversationView, displayedCopies } from "./conversation.ts";
+import { addressColour, presentExchange } from "./exchange-presenter.ts";
 import { shortName } from "./mail-presenter.ts";
 import { historyValue, inboxPath, type Scope } from "./query.ts";
 
@@ -41,8 +41,12 @@ export function presentConversation(
       entry.direction === "incoming"
         ? entry.delivery === anchor.delivery
         : anchor.state === "returned" && entry.deliveries.some((d) => d.delivery === anchor.delivery);
+    const colour = addressColour(entry, conversation.entries);
     return item(
-      presentExchange(entry, selected.where, today, current ? selected : undefined),
+      {
+        ...presentExchange(entry, selected.where, today, current ? selected : undefined),
+        ...(colour ? { addressColour: colour } : {}),
+      },
       entry.direction === "incoming" ? entry.delivery : undefined,
       current,
     );
@@ -82,7 +86,13 @@ export function presentConversation(
     closed: conversation.closedAt !== undefined,
     ...(view.notice ? { notice: view.notice } : {}),
     ...(pinned ? { pinned } : {}),
-    ...(view.receive ? { receive: view.receive } : {}),
+    ...(view.receive
+      ? {
+          receive: view.receive,
+          fresh: [...displayedCopies(view).values()].filter((state) => state === "created" || state === "handed_over")
+            .length,
+        }
+      : {}),
     retries: [...remaining].map(([delivery, choice]) => ({ delivery, choice })),
     ...(conversation.older ? { older: inboxPath(scope, { ...where, history: historyValue(conversation.older) }) } : {}),
     ...(history ? { latest: inboxPath(scope, where) } : {}),

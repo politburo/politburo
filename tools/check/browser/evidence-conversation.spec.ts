@@ -157,7 +157,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await expect(page.locator(".thread-item").filter({ hasText: "The print run starts at noon." })).toContainText(
             "New",
           );
-          await expect(page.locator(".thread-item").last().locator("header span")).toHaveText("print/press → you");
+          await expect(page.locator(".thread-item").last().locator(".mail-address")).toHaveText("print/press → you");
           await expect(page.locator(".thread-item").last().locator(".mail-avatar")).toHaveText("P");
           await expect(page.locator("#selected-copy strong")).toHaveText("Done with message");
           await capture("thread-wide");
@@ -192,7 +192,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
             await capture(state);
           }
           await page.goto("/thread-returned");
-          await expect(page.locator(".thread article header")).toContainText("You → app/dispatch");
+          await expect(page.locator(".thread article .mail-address")).toContainText("→ app/dispatch");
           await page.locator(".thread summary").click();
           await expect(page.locator(".thread details li")).toContainText("app/dispatch · generation 1");
           await expect(page.locator(".thread details")).toContainText("Not collected");

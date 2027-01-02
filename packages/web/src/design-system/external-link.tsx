@@ -3,6 +3,7 @@ import type { JSX } from "hono/jsx/jsx-runtime";
 
 /** A link to somewhere outside the web view, such as a reference in mail. */
 export type ExternalLinkProps = {
+  readonly compactUrn?: boolean;
   readonly href: string;
   readonly text: string;
 };
@@ -19,7 +20,7 @@ export type ExternalLinkProps = {
  * as after a single slash in an address that does not parse, is shown as
  * written.
  */
-export function ExternalLink({ href, text }: ExternalLinkProps): JSX.Element {
+export function ExternalLink({ href, text, compactUrn }: ExternalLinkProps): JSX.Element {
   const url = URL.parse(href);
   if (url !== null && followable(url)) {
     return (
@@ -31,7 +32,15 @@ export function ExternalLink({ href, text }: ExternalLinkProps): JSX.Element {
       </span>
     );
   }
-  const shown = mayHoldCredential(href, url) ? "an address that may hold a credential, not shown" : visibleLine(href);
+  const withheld = mayHoldCredential(href, url);
+  if (compactUrn && !withheld && url?.protocol === "urn:" && /^urn:[^/]/i.test(href))
+    return (
+      <span>
+        <span class="thread-spoken">{visibleLine(text)}: </span>
+        {visibleLine(href)}
+      </span>
+    );
+  const shown = withheld ? "an address that may hold a credential, not shown" : visibleLine(href);
   return (
     <span>
       {visibleLine(text)} <small>({shown})</small>

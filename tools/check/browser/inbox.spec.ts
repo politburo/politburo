@@ -374,10 +374,10 @@ for (const enabled of [true, false]) {
       const thread = page.locator(".thread");
       await expect(thread.locator(".thread-item")).toHaveCount(3);
       expect((await page.locator("body").allInnerTexts()).some((text) => text.includes(position))).toBe(false);
-      await expect(thread.locator("article header span")).toHaveText([
+      await expect(thread.locator("article .mail-address")).toHaveText([
         "app/lead → you",
         "app/lead → you",
-        "You → app/lead",
+        "→ app/lead",
       ]);
       await expect(thread.locator("article .mail-avatar")).toHaveText(["L", "L"]);
       await expect(thread.locator("details").first()).toContainText("Session generation 1");
@@ -628,7 +628,7 @@ test("With me opens at the chosen message below a long exchange", async ({ page 
   await expect(chosen).toBeInViewport();
   await expect(page.getByRole("link", { name: "Selected message" })).toHaveCount(0);
   await expect(chosen.locator("details")).toContainText("Session generation 2");
-  await expect(chosen.locator("header")).not.toContainText("generation");
+  await expect(chosen.locator(".mail-address")).not.toContainText("generation");
 });
 
 test.describe("delayed inbox frame", () => {

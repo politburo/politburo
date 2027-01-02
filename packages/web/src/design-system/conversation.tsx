@@ -20,6 +20,7 @@ export type ThreadProps = {
   readonly wider?: { readonly label: string; readonly href: string };
   readonly closed: boolean;
   readonly receive?: Choice;
+  readonly fresh?: number;
   readonly notice?: string;
   readonly retries: readonly { readonly delivery: string; readonly choice: Choice }[];
   readonly pinned?: ThreadItem;
@@ -39,14 +40,14 @@ function Action({
   readonly choice: Choice;
   readonly label: string;
   readonly context?: string;
-  readonly receipt?: boolean;
+  readonly receipt?: number;
 }): JSX.Element {
   return (
     <form method="post" action={path} data-receipt={receipt ? "" : undefined}>
       <input type="hidden" name="command" value={choice.command} />
       <input type="hidden" name="csrf" value={choice.csrf.reveal()} />
-      <button type="submit" aria-label={context ? `${label} · ${context}` : label}>
-        {label}
+      <button type="submit" aria-label={receipt ? label : context ? `${label} · ${context}` : label}>
+        {receipt ? `${receipt} new · Mark received` : label}
       </button>
     </form>
   );
@@ -55,16 +56,16 @@ function Action({
 export function ThreadFace({
   name,
   colour,
-  present,
+  listening,
 }: {
   readonly name: string;
   readonly colour?: number | undefined;
-  readonly present?: boolean | undefined;
+  readonly listening?: boolean | undefined;
 }): JSX.Element {
   return (
     <span class="mail-avatar thread-face" data-role-colour={colour || undefined} aria-hidden="true">
       {Array.from(name)[0]?.toUpperCase()}
-      {present !== undefined && <span class="thread-dot" data-present={present ? "yes" : "no"} />}
+      {listening !== undefined && <span class="thread-dot" data-listening={listening ? "yes" : "no"} />}
     </span>
   );
 }
@@ -105,6 +106,7 @@ export function Exchange({
 export function Thread({ model: m, back }: { readonly model: ThreadProps; readonly back: string }): JSX.Element {
   const chosen = m.pinned ?? m.entries.find((item) => item.current);
   const role = chosen?.mail.currentSenderRole;
+  const fresh = m.fresh ?? 0;
   return (
     <div class="thread">
       <header class="thread-bar">
@@ -116,7 +118,13 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
         <div>
           <h1 id="thread-title">{m.title}</h1>
           <div class="thread-scope">
-            {m.where}
+            {m.wider ? (
+              <a href={m.wider.href} aria-label={m.wider.label}>
+                {m.where}
+              </a>
+            ) : (
+              m.where
+            )}
             {m.closed && " · Closed"}
           </div>
         </div>
@@ -128,13 +136,10 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
             context={`Chosen message · ${chosen.mail.from}`}
           />
         )}
-        {m.receive && <Action receipt path={m.action} choice={m.receive} label="Mark new messages received" />}
+        {m.receive && fresh > 0 && (
+          <Action receipt={fresh} path={m.action} choice={m.receive} label="Mark new messages received" />
+        )}
       </header>
-      {m.wider && (
-        <a class="thread-page" href={m.wider.href}>
-          {m.wider.label}
-        </a>
-      )}
       {m.closed && (
         <p>
           People can still acknowledge mail. Sessions can collect it when the workspace reopens. Returned copies won’t

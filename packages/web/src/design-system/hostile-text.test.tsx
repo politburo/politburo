@@ -28,6 +28,19 @@ describe("text from mail", () => {
     );
   });
 
+  it("shortens only a plain URN for a conversation and keeps its accessible label", () => {
+    const full = rendered(<ExternalLink href="urn:proof-17" text="Reference" />);
+    expect(full).toContain("Reference <small>(urn:proof-17)</small>");
+    const short = rendered(<ExternalLink href="urn:proof-17" text="Reference" compactUrn />);
+    expect(short).toContain("Reference: </span>urn:proof-17");
+    expect(short).not.toContain("<a ");
+    for (const href of ["https://example.org/one", "urn://reader@example.org/item", "mailto:example"]) {
+      expect(rendered(<ExternalLink href={href} text="Reference" compactUrn />)).toBe(
+        rendered(<ExternalLink href={href} text="Reference" />),
+      );
+    }
+  });
+
   it("is never a link but by an HTTP or HTTPS address with no credentials, and shows any other address as text", () => {
     for (const href of [
       "javascript:alert(1)",

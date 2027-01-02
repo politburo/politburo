@@ -1,7 +1,7 @@
 import { type TreePosition, type TreeTopology, visibleLine, type WorkspaceTree } from "@politburo/core";
 import type { Branch, Row, TreeModel, TreeSend } from "../design-system/workspace-tree.tsx";
 import type { BrowserConversation } from "../inbox/conversation.ts";
-import { presentExchange } from "../inbox/exchange-presenter.ts";
+import { addressColour, presentExchange } from "../inbox/exchange-presenter.ts";
 import { inboxPath } from "../inbox/query.ts";
 import { type TreeQuery, treePath, withMePath } from "./query.ts";
 
@@ -204,7 +204,20 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
         : before
           ? `No older messages with ${subject}.`
           : `No messages with ${subject}.`,
-    messages: entries.map((entry) => presentExchange(entry, visibleLine(`${workspace} / ${entry.topology}`), today)),
+    messages: entries.map((entry) => {
+      const peer = entry.direction === "incoming" ? entry.sender : entry.to;
+      const colour =
+        selected &&
+        entry.topology === topology &&
+        (peer.kind === "session" || peer.kind === "position") &&
+        peer.position === selected.id
+          ? selected.colour
+          : addressColour(entry, entries);
+      return {
+        ...presentExchange(entry, visibleLine(`${workspace} / ${entry.topology}`), today),
+        ...(colour ? { addressColour: colour } : {}),
+      };
+    }),
   };
 }
 export function presentTree(view: TreeView): TreeModel {

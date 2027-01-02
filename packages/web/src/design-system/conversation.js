@@ -56,6 +56,8 @@ if (historyPane) {
   showExchangeTimes(historyPane);
   const jump = historyPane.querySelector(".thread-jump");
   if (jump) jump.hidden = true;
+  const scroller = historyPane.querySelector(".thread");
+  const pane = () => (getComputedStyle(scroller).overflowY === "auto" ? scroller : historyPane);
   const back = performance.getEntriesByType("navigation")[0]?.type === "back_forward";
   requestAnimationFrame(() => {
     if (
@@ -66,14 +68,14 @@ if (historyPane) {
       return;
     if (back) {
       const saved = history.state?.exchangeTop;
-      if (Number.isFinite(saved)) historyPane.scrollTop = saved;
+      if (Number.isFinite(saved)) pane().scrollTop = saved;
     } else {
       historyPane.querySelector("#newest-copy")?.scrollIntoView({ block: "end" });
     }
   });
   historyPane.addEventListener("click", (event) => {
     if (event.target.closest(".thread-page"))
-      history.replaceState({ ...history.state, exchangeTop: historyPane.scrollTop }, "");
+      history.replaceState({ ...history.state, exchangeTop: pane().scrollTop }, "");
   });
 }
 

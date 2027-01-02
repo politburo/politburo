@@ -69,7 +69,7 @@ test("read both conversations and open a message's details", async ({ browser, b
             await expect
               .poll(() =>
                 pane.evaluate((el) => {
-                  const footer = el.querySelector("#message footer")?.getBoundingClientRect();
+                  const footer = el.querySelector("#message .bubble")?.getBoundingClientRect();
                   const editor = el.querySelector(".composer")?.getBoundingClientRect();
                   return footer && editor && footer.bottom <= editor.top + 1;
                 }),

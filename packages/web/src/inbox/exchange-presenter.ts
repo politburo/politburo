@@ -47,6 +47,24 @@ function outcome(copy: Sent["deliveries"][number]): string {
   return visibleLine(`${target}${generation} · ${state}`);
 }
 
+// Use only the roles visible in this read. A short name can refer to
+// different positions, even within one workspace.
+export function addressColour(entry: BrowserEntry, entries: readonly BrowserEntry[]): number | undefined {
+  if (entry.direction !== "outgoing" || (entry.to.kind !== "session" && entry.to.kind !== "position")) return undefined;
+  const position = entry.to.position;
+  for (const other of entries) {
+    if (
+      other.direction === "incoming" &&
+      other.topology === entry.topology &&
+      other.sender.kind === "position" &&
+      other.sender.position === position &&
+      other.currentSenderRole
+    )
+      return 1 + (other.currentSenderRole.index % 8);
+  }
+  return undefined;
+}
+
 export function presentExchange(entry: BrowserEntry, where: string, today: string, selected?: MailProps): MailProps {
   const common = {
     author: entry.direction === "outgoing" ? "self" : JSON.stringify([entry.topology, entry.sender]),

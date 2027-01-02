@@ -280,7 +280,13 @@ function withThread() {
 }
 function threadForm(html: string, label: string) {
   for (const match of html.matchAll(/<form method="post" action="([^"]+)"(?: data-receipt="")?>([\s\S]*?)<\/form>/g)) {
-    if (match[1] && match[2]?.includes(`>${label}</button>`))
+    if (
+      match[1] &&
+      (match[2]?.includes(`>${label}</button>`) ||
+        (label === "Mark new messages received" &&
+          match[2]?.includes(`aria-label="${label}"`) &&
+          match[2].includes("new · Mark received</button>")))
+    )
       return { path: match[1].replaceAll("&amp;", "&"), body: choice(match[2]) };
   }
   throw new Error("No matching conversation action");

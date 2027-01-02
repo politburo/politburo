@@ -316,7 +316,15 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
   return (
     <div class="tree-history mail-detail">
       <header class="thread-bar">
-        <ThreadFace name={row?.name ?? t.title} colour={row?.colour} present={row && row.presence === "Present"} />
+        <ThreadFace
+          name={row?.name ?? t.title}
+          colour={row?.colour}
+          listening={
+            row && row.generation !== undefined && !row.retired && row.state !== "Nobody bound"
+              ? row.listening === "Listening"
+              : undefined
+          }
+        />
         <div>
           <h2>
             {row ? (
@@ -334,8 +342,8 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
                 row.state
               ) : (
                 <>
-                  {row.listening} · {row.presence}
-                  {t.heardAgo && ` · Last heard ${t.heardAgo}`}
+                  {row.listening}
+                  {t.heardAgo && ` · last heard ${t.heardAgo}`}
                 </>
               )}
             </div>

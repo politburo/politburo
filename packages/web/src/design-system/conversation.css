@@ -35,11 +35,13 @@
   border-radius: 50%;
   width: 10px;
   height: 10px;
-  background: var(--text-quiet);
-  border: 2px solid var(--page);
+  background: var(--page);
+  border: 2px solid var(--warning);
+  box-shadow: 0 0 0 2px var(--page);
 }
-.thread-dot[data-present="yes"] {
+.thread-dot[data-listening="yes"] {
   background: var(--present);
+  border-color: var(--present);
 }
 .thread-bar h2,
 .thread-bar p {
@@ -74,7 +76,8 @@
 }
 .thread-bar form[data-receipt] button {
   border: none;
-  background: transparent;
+  background: var(--well);
+  border-radius: var(--pill-radius);
 }
 .thread-day {
   text-align: center;
@@ -105,20 +108,39 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.thread article.incoming header,
-.thread article.incoming footer {
+.thread .thread-item article.incoming footer {
+  order: -1;
   margin-inline: 37px 0;
 }
-.thread article header time {
-  margin-inline-start: 8px;
-}
-.thread article header span {
-  color: var(--sender, var(--text));
+.thread .mail-address {
+  color: var(--sender, var(--text-quiet));
   font-weight: 600;
 }
-.thread article.outgoing header {
-  order: 1;
-  margin-inline: 0;
+.thread-spoken {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.thread .mail-content {
+  margin-block: 0;
+}
+.thread footer > span {
+  min-width: 0;
+}
+.thread footer .new-dot {
+  display: inline-block;
+}
+.thread .thread-scope a {
+  color: inherit;
+}
+.thread .thread-day {
+  margin-block: 8px;
+}
+.thread-bar .thread-face {
+  flex-shrink: 0;
 }
 .thread .thread-item article footer {
   order: 2;
@@ -168,28 +190,28 @@
     z-index: 2;
   }
 }
-.thread article header[data-role-colour="1"] {
+.thread .mail-address[data-role-colour="1"] {
   --sender: var(--role-1);
 }
-.thread article header[data-role-colour="2"] {
+.thread .mail-address[data-role-colour="2"] {
   --sender: var(--role-2);
 }
-.thread article header[data-role-colour="3"] {
+.thread .mail-address[data-role-colour="3"] {
   --sender: var(--role-3);
 }
-.thread article header[data-role-colour="4"] {
+.thread .mail-address[data-role-colour="4"] {
   --sender: var(--role-4);
 }
-.thread article header[data-role-colour="5"] {
+.thread .mail-address[data-role-colour="5"] {
   --sender: var(--role-5);
 }
-.thread article header[data-role-colour="6"] {
+.thread .mail-address[data-role-colour="6"] {
   --sender: var(--role-6);
 }
-.thread article header[data-role-colour="7"] {
+.thread .mail-address[data-role-colour="7"] {
   --sender: var(--role-7);
 }
-.thread article header[data-role-colour="8"] {
+.thread .mail-address[data-role-colour="8"] {
   --sender: var(--role-8);
 }
 
@@ -202,4 +224,47 @@
 }
 .thread .thread-item footer:has(> form) {
   row-gap: 8px;
+}
+
+#position-detail:has(.tree-history) {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.workspace-tree .tree-history {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.tree-history .thread {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.tree-history [data-tree-send] {
+  margin-block: 0;
+  max-height: 48dvh;
+  overflow: auto;
+}
+.tree-history .thread > p,
+.tree-history .thread > a:not([hidden]) {
+  display: block;
+}
+.tree-history .thread > a:not([hidden]) {
+  text-align: center;
+}
+@media (max-height: 699px) {
+  .workspace-tree .tree-history {
+    flex: none;
+  }
+  .tree-history .thread {
+    overflow: visible;
+    flex: none;
+  }
+  .tree-history [data-tree-send] {
+    max-height: none;
+    overflow: visible;
+  }
 }

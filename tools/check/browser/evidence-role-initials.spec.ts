@@ -95,7 +95,7 @@ test("sender colours follow the same position through opening, Details and widen
         const summary = selected.locator("summary");
         const offset = () =>
           summary.evaluate((el) => {
-            const time = el.closest("footer")?.querySelector("strong");
+            const time = el.closest("footer")?.querySelector("time");
             if (!time) throw new Error("Missing status time");
             return el.getBoundingClientRect().top - time.getBoundingClientRect().top;
           });

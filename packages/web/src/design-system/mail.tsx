@@ -5,6 +5,7 @@ import { Body } from "./text.tsx";
 
 export type MailProps = {
   readonly author?: string;
+  readonly addressColour?: number;
   readonly id: string;
   readonly from: string;
   readonly sender: string;
@@ -30,7 +31,7 @@ function Avatar({ mail }: Props): JSX.Element {
   return (
     <span
       class="mail-avatar"
-      data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}
+      data-role-colour={mail.addressColour ?? (mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1)}
       aria-hidden="true"
     >
       {Array.from(mail.sender)[0]?.toUpperCase()}
@@ -95,17 +96,18 @@ export function Message({
       tabindex={thread?.current ? -1 : undefined}
       autofocus={thread?.current}
     >
-      <header data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}>
-        <span>{mail.from}</span>
-        {mail.directive && " · Directive"}
-        {mail.closed && " · Closed"}
-        {thread && !outgoing && <Time mail={mail} />}
-      </header>
+      {!thread && (
+        <header>
+          {mail.from}
+          {mail.directive && " · Directive"}
+          {mail.closed && " · Closed"}
+        </header>
+      )}
       <div class="mail-content">
         {!(thread && outgoing) && <Avatar mail={mail} />}
         <div class={outgoing ? "bubble own-message" : "bubble"}>
           <Body text={mail.text} />
-          {mail.reference && (
+          {!thread && mail.reference && (
             <p>
               <ExternalLink href={mail.reference} text="Reference" />
             </p>
@@ -113,11 +115,35 @@ export function Message({
         </div>
       </div>
       <footer>
-        <strong>{mail.status}</strong>
-        {(!thread || outgoing) && (
+        {thread ? (
           <>
-            {" "}
-            · <Time mail={mail} />
+            <span
+              class="mail-address"
+              data-role-colour={
+                mail.addressColour ?? (mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1)
+              }
+            >
+              {outgoing ? mail.from.replace(/^You → /, "→ ") : mail.from}
+            </span>
+            {mail.directive && " · Directive"}
+            {mail.closed && " · Closed"}
+            {" · "}
+            {outgoing && <strong>{mail.status}</strong>}
+            <Time mail={mail} />
+            {mail.reference && (
+              <>
+                {" "}
+                · <ExternalLink href={mail.reference} text="Reference" compactUrn />
+              </>
+            )}
+            {!outgoing && mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
+            {!outgoing && (
+              <strong class={mail.status === "Done with message" ? undefined : "thread-spoken"}>{mail.status}</strong>
+            )}
+          </>
+        ) : (
+          <>
+            <strong>{mail.status}</strong> · <Time mail={mail} />
           </>
         )}
         {mail.reason && <p>{visibleLine(mail.reason)}</p>}
@@ -136,6 +162,11 @@ export function Message({
             <summary>Details</summary>
           )}
           <div class="mail-facts">
+            {thread && (
+              <div>
+                {mail.from} · {mail.status}
+              </div>
+            )}
             <div>{mail.where}</div>
             {mail.others !== undefined && mail.others > 0 && <div>Other recipients: {mail.others}</div>}
             {mail.outcomes && (
