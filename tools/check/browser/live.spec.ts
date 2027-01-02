@@ -664,3 +664,40 @@ test("an older opening response cannot shorten a known capacity wait", async ({ 
   expect(s.posts).toEqual(["a"]);
   expect(s.opens).toBe(2);
 });
+
+for (const failure of ["drop", "timeout"])
+  test(`one manual Retry includes a previously full workspace after another socket's ${failure}`, async ({ page }) => {
+    const s = await setup(page, ["a", "b"]);
+    s.reportsCapacity = true;
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+    await page.addInitScript(fillWorkspace, "/a");
+    await page.goto(origin);
+    const status = page.locator("#status");
+    await expect(status).toContainText("Workspace full");
+    await expect.poll(() => s.posts).toEqual(["b"]);
+    if (failure === "drop") {
+      await s.frames.get("b")?.close();
+    } else {
+      await visible(page, false);
+      await page.evaluate(() => {
+        // Only B upgrades on return. A is still cooling down.
+        Object.defineProperty(window, "WebSocket", {
+          configurable: true,
+          value: class Held {
+            close() {}
+          },
+        });
+      });
+      await visible(page, true);
+      await expect(status).toContainText("Workspace full");
+      await page.clock.fastForward(10000);
+    }
+    await expect(status).toContainText("Refresh needed");
+    await page.evaluate(() => document.dispatchEvent(new Event("available")));
+    s.mail.set("a", ["recovered"]);
+    await page.getByText("Retry").click();
+    await expect(status).toHaveText("Live", { timeout: 1200 });
+    await expect(page.getByText("recovered")).toBeVisible();
+    expect(s.posts.filter((name) => name === "a")).toHaveLength(1);
+  });

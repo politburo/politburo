@@ -34,7 +34,7 @@ export function followInbox(scope, view) {
       continuity = undefined;
       last = undefined;
       view.clear();
-      view.stale(last, start);
+      view.stale(last, restartNow);
       return;
     }
     if (status === 401) {
@@ -46,7 +46,7 @@ export function followInbox(scope, view) {
       view.fallback();
       return;
     }
-    view.stale(last, start);
+    view.stale(last, restartNow);
     if (status === 409) return;
     retry = setTimeout(start, delay * (0.5 + Math.random() / 2));
     delay = Math.min(delay * 2, 30000);
@@ -124,7 +124,7 @@ export function followInbox(scope, view) {
       }
       if (current(run) && !run.timedOut && !run.waiting.size && !run.connecting && !run.queue.length) {
         if (run.incomplete) {
-          view.incomplete(start);
+          view.incomplete(restartNow);
           return;
         }
         delay = 1000;
@@ -162,10 +162,8 @@ export function followInbox(scope, view) {
     run.full.set(address, { names, timer });
     view.full(() => {
       if (!current(run)) return;
-      if (run.timedOut) {
-        for (const key of run.full.keys()) nextAttempt.delete(key);
-        void start();
-      } else retryFull(run, run.full.keys());
+      if (run.timedOut) restartNow();
+      else retryFull(run, run.full.keys());
     });
   }
 
@@ -192,7 +190,7 @@ export function followInbox(scope, view) {
           run.pending.delete(name);
         }
         socket.close();
-        view.stale(last, start);
+        view.stale(last, restartNow);
         connect(run);
         void drain(run);
       }, 10000);
@@ -242,7 +240,13 @@ export function followInbox(scope, view) {
     }
   }
 
-  async function start() {
+  // Only an explicit Retry can bypass a capacity deadline. Keep it until
+  // the socket opens, in case this attempt is interrupted or fails.
+  function restartNow() {
+    void start(true);
+  }
+
+  async function start(manual = false) {
     stop();
     if (ended || document.hidden || away) return;
     const run = {
@@ -285,7 +289,7 @@ export function followInbox(scope, view) {
       }
       for (const [address, names] of addresses) {
         const remaining = (nextAttempt.get(address) ?? 0) - performance.now();
-        if (remaining > 0) pause(run, address, names, remaining);
+        if (!manual && remaining > 0) pause(run, address, names, remaining);
         else if (names.has(view.selected)) {
           run.first = view.selected;
           run.queue.unshift({ address, names });
