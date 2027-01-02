@@ -151,6 +151,8 @@ for (const enabled of [true, false])
             }
             await expect(page.locator(".tree-history")).toBeVisible();
             await expect(page.locator("#position-detail > article")).toHaveCount(0);
+            // The returning history can paint before the module handles the details link.
+            await page.waitForLoadState("load");
             await page.getByRole("link", { name: "Position details", exact: true }).click();
             await expect(panel).toBeVisible();
           }
