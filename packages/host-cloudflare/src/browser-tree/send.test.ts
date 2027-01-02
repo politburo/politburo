@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { origin, signIn } from "../browser-sign-in/passkey-test-support.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
+import { compose, submitSend } from "./send.ts";
 
 function visit(path: string, init?: RequestInit) {
   return exports.default.fetch(new Request(origin + path, { ...init, redirect: "manual" }));
@@ -44,4 +45,53 @@ it("offers a vacant position only by explicit choice and reads no targets on tea
   expect(team?.numbered).toBeUndefined();
   const path = `/workspaces/tree?workspace=letters&with=me&topology=design&position=${position}`;
   expect((await visit(path, { headers })).status).toBe(200);
+});
+
+it("checks before retrying a lost answer and resends the exact command without a reply source", async () => {
+  const session = { id: crypto.randomUUID(), person: "writer" };
+  const address = { workspace: "letters", topology: "design", position: "editor", numbered: false };
+  const target = {
+    topology: address.topology,
+    to: { kind: "session", position: "editor", generation: 2 },
+    actions: ["inform"],
+  } as const;
+  const write = await compose(session, address, target);
+  if (!write) throw new Error("Expected a form");
+  const form = new URLSearchParams({
+    command: write.command,
+    csrf: write.csrf.reveal(),
+    body: "Hello",
+    reference: "",
+    kind: "inform",
+    action: "send",
+    attempt: "",
+  });
+  const calls: unknown[] = [];
+  const object = {
+    async sendTreeMessage(request: unknown) {
+      calls.push(request);
+      if (calls.length === 1) throw new Error("Lost response");
+      return "sent" as const;
+    },
+    async sendOutcomeFor() {
+      return { kind: "unknown" as const };
+    },
+  };
+  const first = await submitSend(form, session, address, object);
+  if (first instanceof Response) throw new Error("Expected a result");
+  expect(first.state).toBe("retry");
+  expect(calls).toHaveLength(1);
+  const retry = await compose(session, address, target, first);
+  if (!retry) throw new Error("Missing retry");
+  form.set("csrf", retry.csrf.reveal());
+  form.set("action", "retry");
+  form.set("body", "Edited");
+  expect(await submitSend(form, session, address, object)).toBeInstanceOf(Response);
+  form.set("body", "Hello");
+  expect(await submitSend(form, session, { ...address, position: "other" }, object)).toBeInstanceOf(Response);
+  expect(await submitSend(form, session, address, object)).toMatchObject({ state: "sent" });
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual(calls[1]);
+  expect(calls[0]).toMatchObject({ input: { commandId: write.id, to: target.to, body: "Hello" } });
+  expect(calls[0]).not.toHaveProperty("input.source");
 });
