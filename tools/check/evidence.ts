@@ -117,9 +117,20 @@ export function encodeReplyStill(image: Buffer, path: string): void {
 export function encodeJourney(
   source: string,
   staging: string,
-  name: "tree" | "history" | "landing" | "journey" | "passkeys" | "entry" | "reply",
+  name:
+    | "live-wide"
+    | "live-wide-dark"
+    | "live-dark"
+    | "live"
+    | "tree"
+    | "history"
+    | "landing"
+    | "journey"
+    | "passkeys"
+    | "entry"
+    | "reply",
 ): void {
-  const treeJourney = name === "tree" || name === "history";
+  const compact = name === "tree" || name === "history" || name.startsWith("live");
   // Repeated still frames otherwise consume most of the evidence budget.
   execFileSync("ffmpeg", [
     "-v",
@@ -127,11 +138,11 @@ export function encodeJourney(
     "-i",
     source,
     "-vf",
-    treeJourney ? "fps=4" : "fps=8",
+    compact ? "fps=4" : "fps=8",
     "-c:v",
     "libvpx-vp9",
     "-crf",
-    treeJourney ? "42" : name === "reply" ? "30" : "24",
+    compact ? "42" : name === "reply" ? "30" : "24",
     "-b:v",
     "0",
     "-speed",
@@ -144,7 +155,7 @@ export function encodeJourney(
   // per second. The separate landing preview has more full-page stills.
   // The reply holds each state for over two seconds. One preview frame
   // per second covers every state while the WebM keeps the transitions.
-  const preview = treeJourney
+  const preview = compact
     ? "fps=1,scale=224:-2:flags=lanczos"
     : name === "journey"
       ? "fps=4"
@@ -157,7 +168,7 @@ export function encodeJourney(
       "-i",
       `${name}.webm`,
       "-filter_complex",
-      `${preview},split[a][b];[a]palettegen=max_colors=${treeJourney ? 16 : 96}[p];[b][p]paletteuse=dither=none:diff_mode=rectangle`,
+      `${preview},split[a][b];[a]palettegen=max_colors=${compact ? 16 : 96}[p];[b][p]paletteuse=dither=none:diff_mode=rectangle`,
       "-loop",
       "0",
       `${name}.gif`,

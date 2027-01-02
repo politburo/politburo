@@ -1,10 +1,12 @@
-import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
+import { deliveryId, REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import {
   collectPage,
   type InboxPage,
+  inboxFragment,
   inboxPath,
   PAGE_HEADERS,
   type PageKeys,
+  readHistory,
   readScope,
   refreshWorkspace,
   type Scope,
@@ -12,8 +14,10 @@ import {
 import { readBody } from "../request-body/request-body.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { Directory, Session } from "./browser-inbox.ts";
+import { conversationView } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
 import { openPage, sealPage } from "./page-snapshot.ts";
+import { rowChoices } from "./row-choices.ts";
 
 type Context = { readonly session: Session; readonly scope: Scope; readonly page: string };
 const encoder = new TextEncoder();
@@ -58,6 +62,10 @@ async function fields(context: Context, keys: PageKeys, missing: string) {
   };
 }
 
+export async function readerProof(session: Session, requested: Scope): Promise<string> {
+  return (await proof(session, ["inbox-continuity-v1", inboxPath(requested)])).reveal();
+}
+
 export async function startPage(session: Session, requested: Scope, initial: InboxPage): Promise<Response> {
   const scope = initial.retry;
   const context = { session, scope, page: crypto.randomUUID() };
@@ -69,7 +77,7 @@ export async function startPage(session: Session, requested: Scope, initial: Inb
     {
       form,
       coverage: initial.count.kind,
-      continuity: (await proof(session, ["inbox-continuity-v1", inboxPath(requested)])).reveal(),
+      continuity: await readerProof(session, requested),
       refresh: inboxPath(scope, { live: "refresh" }),
       sockets: initial.admitted.map((workspace) => ({
         workspace,
@@ -100,7 +108,12 @@ export async function updatePage(
     workspace = form.get("workspace"),
     revision = form.get("revision");
   if (
-    form.size !== 6 ||
+    form.size !==
+      6 +
+        Number(form.has("delivery")) +
+        Number(form.has("history")) +
+        Number(form.has("everything")) +
+        Number(form.has("report")) ||
     !page ||
     !snapshot ||
     missing === null ||
@@ -111,6 +124,22 @@ export async function updatePage(
     !/^[a-f0-9]{64}$/.test(csrf)
   )
     return fail(400);
+  const selected = deliveryId(form.get("delivery") ?? "");
+  const history = readHistory(form);
+  const everything = form.get("everything") === "1";
+  if (
+    (form.has("history") && !history) ||
+    (form.has("everything") && !everything) ||
+    ((form.has("delivery") || history || everything || form.has("report")) && !selected.ok)
+  )
+    return fail(400);
+  const detail = selected.ok
+    ? {
+        delivery: selected.value,
+        ...(history ? { history } : {}),
+        ...(everything ? { everything: true as const } : {}),
+      }
+    : {};
   const context = { session, scope, page };
   const expected = await stamp(context, snapshot, missing);
   if (!crypto.subtle.timingSafeEqual(encoder.encode(expected), encoder.encode(csrf))) return fail(403);
@@ -125,11 +154,45 @@ export async function updatePage(
     read: async (name) =>
       directory.workspaces.getByName(name).inboxFor({
         caller: { kind: "person", id: session.person },
+        ...detail,
         ...(scope.topology ? { topology: scope.topology } : {}),
         ...(before ? { before } : {}),
       }),
   });
   const next = change && (await fields(context, change.view, missing));
+  const answer = change?.page.answers.get(workspace);
+  const selection = selected.ok && answer?.selection?.entry.delivery === selected.value ? answer.selection : undefined;
+  const exchange =
+    selection && answer?.conversation
+      ? await conversationView({
+          session,
+          reports: directory.reports,
+          reportId: form.get("report"),
+          exchange: {
+            selection,
+            conversation: answer.conversation,
+            ...(everything ? { everything: true } : {}),
+            ...(history ? { history } : {}),
+          },
+        })
+      : undefined;
+  const fragment =
+    change && answer
+      ? inboxFragment({
+          // The body comes from one checked workspace. Links keep all
+          // surviving signed starts so opening it cannot restart a neighbour.
+          page: {
+            ...change.page,
+            admitted: [...change.view.workspaces.keys()],
+            missing: missing ? missing.split(",") : [],
+          },
+          person: session.person,
+          scope,
+          choices: await rowChoices(session, change.page),
+          ...(selection ? { selection } : {}),
+          ...(exchange ? { exchange } : {}),
+        })
+      : undefined;
   const current = await directory.session();
   if (current?.id !== session.id || current.person !== session.person) return fail(401);
   if (!change) return fail(503);
@@ -143,6 +206,7 @@ export async function updatePage(
       workspace,
       removed: !view.workspaces.has(workspace),
       entries,
+      fragment,
       rows: view.rows.slice(0, view.shown).map(({ workspace, delivery }) => ({ workspace, delivery })),
       unread: view.unread ?? null,
       warning: view.warning,

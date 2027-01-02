@@ -1,6 +1,5 @@
-import { commandId, deliveryId, type PersonalMail, topologyName } from "@politburo/core";
+import { commandId, deliveryId, topologyName } from "@politburo/core";
 import {
-  type Choice,
   type InboxProgress,
   type InboxView,
   inboxPage,
@@ -19,9 +18,10 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { conversationView, submitConversation } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
-import { pageScope, startPage, updatePage } from "./page-refresh.ts";
+import { pageScope, readerProof, startPage, updatePage } from "./page-refresh.ts";
 import { type Attempt, submitReply, unavailableReply } from "./reply.ts";
 import type { InboxReports } from "./reports.ts";
+import { rowChoices } from "./row-choices.ts";
 
 const assets = {
   inbox: BUNDLED_ASSETS.inbox.path,
@@ -244,17 +244,7 @@ async function render(
     const current = await directory.session();
     return current?.id === session.id && current.person === session.person ? response : refuse(401);
   }
-  const choices = new Map<PersonalMail, Choice>();
-  for (const mail of page.entries) {
-    if (mail.state === "returned") continue;
-    const via = page.answers.get(mail.workspace)?.admissionTopology;
-    if (!via) throw new Error("Missing admission");
-    const nonce = crypto.randomUUID();
-    choices.set(mail, {
-      command: [nonce, via, mail.topology].join(":"),
-      csrf: await proof(session, [nonce, mail.workspace, mail.delivery, via, mail.topology]),
-    });
-  }
+  const choices = await rowChoices(session, page);
   let selection: InboxView["selection"];
   if (params.has("delivery") || params.has("in")) {
     selection = page.answers.get(selectedName)?.selection ?? "unavailable";
@@ -316,6 +306,7 @@ async function render(
       person: session.person,
       scope,
       choices,
+      continuity: await readerProof(session, scope),
       owner,
       ...(selection ? { selection } : {}),
       ...(exchange ? { exchange } : {}),

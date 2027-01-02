@@ -34,6 +34,16 @@ class InboxController extends Controller {
   }
 
   connect() {
+    if (this.element.dataset.reader) this.stopLive = watchPage(this.element, () => this.times());
+    this.times();
+    requestAnimationFrame(() => this.focusRow());
+  }
+
+  disconnect() {
+    this.stopLive?.();
+  }
+
+  times() {
     const now = new Date();
     const yesterday = new Date(now);
     yesterday.setDate(now.getDate() - 1);
@@ -60,7 +70,6 @@ class InboxController extends Controller {
               ? "Yesterday"
               : date.format(stamp);
     }
-    requestAnimationFrame(() => this.focusRow());
   }
 
   focusRow() {
@@ -105,11 +114,11 @@ class InboxController extends Controller {
   }
 
   leave(event) {
-    if (event.persisted) this.element.hidden = true;
+    if (!this.stopLive && event.persisted) this.element.hidden = true;
   }
 
   restore(event) {
-    if (event.persisted) location.reload();
+    if (!this.stopLive && event.persisted) location.reload();
   }
 }
 

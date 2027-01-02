@@ -13,6 +13,7 @@ export type InboxView = {
   readonly page: InboxPage;
   readonly scope: Scope;
   readonly owner?: boolean;
+  readonly continuity?: string;
   readonly choices: ReadonlyMap<PersonalMail, Choice>;
   readonly exchange?: ConversationView;
   readonly recovery?: NonNullable<InboxProps["recovery"]>;
@@ -61,6 +62,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
           : undefined;
   return {
     person: visibleLine(view.person),
+    ...(view.continuity ? { continuity: view.continuity } : {}),
     owner: view.owner === true,
     coverage:
       page.count.kind === "unavailable"

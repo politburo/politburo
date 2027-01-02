@@ -4,6 +4,9 @@ import { Document } from "../design-system/document.tsx";
 import { InboxList, ReloadInbox } from "../design-system/inbox.tsx";
 import { Inbox } from "./combined.ts";
 import { type InboxView, presentInbox } from "./inbox-presenter.ts";
+export function inboxFragment(view: InboxView): string {
+  return String(<InboxList model={presentInbox(view, new Date())} />);
+}
 export function inboxPage(view: InboxView, assets: AssetPaths): Response {
   const model = presentInbox(view, new Date());
   const page = (

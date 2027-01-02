@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<title>Isolated inbox</title>
+<style>
+#list{overflow:auto;overflow-anchor:none;height:160px}
+#list button{display:block;height:40px}
+</style>
+<a href="/workspaces">Refresh</a>
+<form action="/workspaces"><button type="submit">Check inbox</button></form>
+<p id="status"></p>
+<button type="button" hidden id="retry">Retry</button>
+<div id="list"></div>
+<button type="button" hidden id="newer">New messages</button>
+<textarea aria-label="Draft"></textarea>
+<script type="module">
+import {followInbox} from "/live-inbox.js";
+import {liveView} from "/live-view.js";
+
+const list=document.querySelector("#list"), draft=document.querySelector("textarea");
+const view=liveView({
+ list, status:document.querySelector("#status"), retry:document.querySelector("#retry"), newer:document.querySelector("#newer"),
+ selected:()=>draft.dataset.workspace,
+ capture(){return {workspace:draft.dataset.workspace,text:draft.value,focused:document.activeElement===draft,start:draft.selectionStart,end:draft.selectionEnd}},
+ restore(value){
+   draft.dataset.workspace=value.workspace;
+   draft.value=value.text;
+   if(value.focused){draft.focus({preventScroll:true});draft.setSelectionRange(value.start,value.end)}
+ },
+ clearSelection(){draft.value="";delete draft.dataset.workspace},
+ render(entry,old){
+  const node=old??document.createElement("button");
+  node.textContent=entry.body;
+  node.onclick=()=>{draft.dataset.workspace=entry.workspace};
+  return node;
+ },
+});
+followInbox("/workspaces",view);
+</script>
+</html>

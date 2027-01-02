@@ -1,4 +1,5 @@
 import type { PersonalInbox } from "@politburo/core";
+import type { InboxPage } from "./combined.ts";
 import { type PageKeys, replacePage } from "./page-keys.ts";
 import type { Scope } from "./query.ts";
 import { readInbox } from "./reader.ts";
@@ -18,7 +19,14 @@ export async function refreshWorkspace({
   readonly workspace: string;
   readonly read: (workspace: string) => Promise<PersonalInbox | undefined>;
   readonly knownTimeouts?: ReadonlySet<string>;
-}): Promise<{ readonly view: ReturnType<typeof replacePage>; readonly entries: PersonalInbox["entries"] } | undefined> {
+}): Promise<
+  | {
+      readonly page: InboxPage;
+      readonly view: ReturnType<typeof replacePage>;
+      readonly entries: PersonalInbox["entries"];
+    }
+  | undefined
+> {
   if (!page.workspaces.has(workspace) || (scope.workspace && workspace !== scope.workspace)) return undefined;
   const { inbox } = await readInbox(
     { admitted: [workspace], pending: [], unconfirmed: [] },
@@ -34,5 +42,6 @@ export async function refreshWorkspace({
       .filter((row) => row.workspace === workspace)
       .map((row) => row.delivery),
   );
-  return { view, entries: checked.entries.filter((row) => visible.has(row.delivery)) };
+  const entries = checked.entries.filter((row) => visible.has(row.delivery));
+  return { view, entries, page: { ...checked, entries } };
 }

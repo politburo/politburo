@@ -466,3 +466,30 @@
 .thread-item ul {
   padding-inline-start: 1.25em;
 }
+
+.inbox:has(.live-state:not([hidden])) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.live-state:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: var(--small);
+  padding: 4px 14px;
+  background: var(--well);
+  color: var(--text-quiet);
+}
+.live-state button {
+  border: 0;
+  padding: 5px;
+  min-height: var(--control-height);
+  color: var(--link);
+  background: transparent;
+  font: inherit;
+}
+.inbox [hidden] {
+  display: none;
+}

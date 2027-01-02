@@ -15,6 +15,7 @@ export type InboxProps = {
   readonly person: string;
   readonly coverage: string;
   readonly owner: boolean;
+  readonly continuity?: string;
   readonly warning: boolean;
   readonly teams: readonly { name: string; href: string }[];
   readonly workspaces: readonly string[];
@@ -54,11 +55,21 @@ export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Ele
   return (
     <div
       data-controller="inbox"
+      data-reader={m.continuity}
       data-action="submit->inbox#remember click->inbox#remember pagehide@window->inbox#leave pageshow@window->inbox#restore"
       class="inbox"
       data-selected={selected !== undefined ? "yes" : "no"}
       data-turbo="false"
     >
+      <div hidden class="live-state">
+        <span id="status" aria-live="polite"></span>
+        <button hidden type="button" data-live-retry="">
+          Retry
+        </button>
+        <button hidden type="button" data-newer="">
+          New messages
+        </button>
+      </div>
       <div class="mail-panes">
         <section class="mail-list" aria-labelledby="inbox">
           <header class="mail-header">
@@ -152,7 +163,11 @@ export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Ele
           )}
         </section>
         {selected !== undefined ? (
-          <section class="mail-detail" aria-labelledby={m.thread ? "thread-title" : "message"}>
+          <section
+            class="mail-detail"
+            data-thread={m.thread?.action}
+            aria-labelledby={m.thread ? "thread-title" : "message"}
+          >
             <div class="message-inner">
               {m.thread && typeof selected === "object" ? (
                 <Thread model={m.thread} back={`${m.back}#${selected.id}`} />

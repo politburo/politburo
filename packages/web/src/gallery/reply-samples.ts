@@ -1,4 +1,4 @@
-import { instant, messageId, Secret } from "@politburo/core";
+import { deliveryId, instant, messageId, Secret } from "@politburo/core";
 import type { ReplyView } from "../design-system/reply.tsx";
 import type { InboxView } from "../inbox/inbox-presenter.ts";
 import { sampleInbox } from "./inbox-samples.ts";
@@ -10,6 +10,8 @@ export const replySamples = [
   "person",
   "returned",
   "write",
+  "live-thread",
+  "live-arrival",
   "long",
   "direct",
   "reference",
@@ -19,6 +21,35 @@ export const replySamples = [
   "sent",
 ] as const;
 export function sampleReply(state: (typeof replySamples)[number]): InboxView {
+  if (state === "live-thread" || state === "live-arrival") {
+    const view = sampleReply("write");
+    const exchange = view.exchange;
+    if (!exchange) throw new Error("Missing fixed conversation");
+    const first = exchange.selection.entry;
+    const copy = deliveryId("cover"),
+      message = messageId("cover"),
+      at = instant(1798796100000);
+    if (!copy.ok || !message.ok || !at.ok || first.state === "returned") throw new Error("Invalid fixed arrival");
+    const latest = {
+      ...first,
+      createdAt: at.value,
+      cursor: { ...first.cursor, at: at.value, sequence: 3 },
+      delivery: copy.value,
+      message: message.value,
+      body: "The cover is ready for your approval.",
+      state: "created" as const,
+    };
+    const arrived = state === "live-arrival";
+    const entries = arrived ? [latest, first] : [first];
+    const history = [...exchange.conversation.entries];
+    if (arrived) history.push({ ...latest, direction: "incoming", sequence: 4, otherRecipients: 0 });
+    return {
+      ...view,
+      page: { ...view.page, admitted: ["shop"], entries, count: { kind: "known", unread: arrived ? 2 : 1 } },
+      choices: new Map(entries.map((mail) => [mail, { command: "", csrf: new Secret("") }])),
+      exchange: { ...exchange, conversation: { ...exchange.conversation, entries: history } },
+    };
+  }
   if (state === "unavailable" || state === "confirmed" || state === "rejected") {
     const recovery = sampleReply("pending").exchange?.reply;
     if (!recovery) throw new Error("Missing pending example");

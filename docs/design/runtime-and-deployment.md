@@ -213,7 +213,7 @@ A failed lookup or notification cannot undo a commit or change its answer. The c
 
 ## Page sockets beside waiting receives
 
-The [same-origin inbox route](../decisions/635-workspace-refresh.md) can open a [page socket](../../packages/host-cloudflare/src/page-sockets/page-sockets.ts). The Worker forwards an explicit upgrade with the cookie and checked origin to the private workspace path. The page opens no connection automatically. A Durable Object can transfer a WebSocket in a response to `fetch`. Trying the same response over ordinary RPC failed with a DataCloneError. The harness calls the workspace object's private path directly.
+The [same-origin inbox route](../decisions/635-workspace-refresh.md) can open a [page socket](../../packages/host-cloudflare/src/page-sockets/page-sockets.ts). The Worker forwards an explicit upgrade with the cookie and checked origin to the private workspace path. The [visible inbox](../decisions/635-visible-inbox.md) opens one connection per admitted workspace and closes them when hidden. A Durable Object can transfer a WebSocket in a response to `fetch`. Trying the same response over ordinary RPC failed with a DataCloneError. The harness calls the workspace object's private path directly.
 
 ### What survives eviction
 
