@@ -418,6 +418,16 @@ export class DirectoryObject extends DurableObject {
     return this.#open(() => pageReader({ sql: this.ctx.storage.sql, env: this.env }, id));
   }
 
+  async browserTree(request: Request): Promise<Response> {
+    const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
+    const { renderTree } = await import("../browser-tree/render-tree.ts");
+    return renderTree(request, {
+      session: () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request)),
+      reports: this.#reports,
+      workspaces: this.env.WORKSPACE,
+    });
+  }
+
   async browserViewer(request: Request): Promise<string | undefined> {
     const { viewer } = await import("../browser-sign-in/directory-sign-in.ts");
     return this.#open(() => viewer({ sql: this.ctx.storage.sql, env: this.env }, request));
