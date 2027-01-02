@@ -432,24 +432,33 @@ describe("telling a person of a lapse", () => {
     expect(await tellRows()).toEqual([]);
   });
 
+  const listedMail = async (at: number): Promise<unknown> => {
+    const answer = listedPositionsAnswer.parse(
+      resultOf(
+        await world.post(
+          "list_positions",
+          { topology: "build", after: 0 },
+          { ...ADA, now: at, headers: { "politburo-charter": "reads" } },
+        ),
+      ),
+    );
+    return answer.positions.find((entry) => entry.key === "payments/worker-1")?.mail;
+  };
+
+  it("drops a recorded lapse on takeover even while old mail waits", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+    expect(await listedMail(MAIL_DUE)).toMatchObject({ reason: "lapse" });
+    await reportIn(first.position, "build", "again", MAIL_DUE + 60_000);
+    expect(await listedMail(MAIL_DUE + 60_001)).toMatchObject({ unattended: true, reason: "unread_without_listener" });
+  });
+
   it("calls unattended in the owner's list a position whose lapse stands after its mail is read, as the telling names it, until it asks", async () => {
     const delivery = await send(first);
     await alarm(MAIL_DUE);
     await readMail(first, delivery, MAIL_DUE + 60_000);
-    const listed = async (at: number): Promise<unknown> => {
-      const answer = listedPositionsAnswer.parse(
-        resultOf(
-          await world.post(
-            "list_positions",
-            { topology: "build", after: 0 },
-            { ...ADA, now: at, headers: { "politburo-charter": "reads" } },
-          ),
-        ),
-      );
-      return answer.positions.find((entry) => entry.key === "payments/worker-1")?.mail;
-    };
-
-    expect(await listed(TELL_DUE)).toMatchObject({ unread: 0, unattended: true });
+    resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${first.token}`, now: TELL_DUE - 1 }));
+    expect(await listedMail(TELL_DUE)).toMatchObject({ unread: 0, unattended: true, reason: "lapse" });
     await alarm(TELL_DUE);
     expect(told()).toEqual([["payments/worker-1"]]);
     resultOf(
@@ -459,7 +468,9 @@ describe("telling a person of a lapse", () => {
         { authorization: `Bearer ${first.mailboxToken}`, now: TELL_DUE + 60_000 },
       ),
     );
-    expect(await listed(TELL_DUE + 120_000)).toMatchObject({ unread: 0, unattended: false });
+    const resumed = await listedMail(TELL_DUE + 120_000);
+    expect(resumed).toMatchObject({ unread: 0, unattended: false });
+    expect(resumed).not.toHaveProperty("reason");
   });
 
   it("tells of the rest when another gathered position's stream does not read, leaving its mark and passing it over", async () => {

@@ -57,6 +57,21 @@ export function attendanceOf(seen: {
   return now < from ? { kind: "attended", from } : { kind: "unattended", since: from };
 }
 
+export type MailAttentionReason = "lapse" | "unread_without_listener";
+
+/** A standing lapse takes precedence even after a receipt or a later send. */
+export function mailAttention(seen: {
+  readonly lapse: { readonly askedAt?: Instant } | undefined;
+  readonly unread: Unread;
+  readonly listening: Listening;
+  readonly now: Instant;
+}): { readonly unattended: false } | { readonly unattended: true; readonly reason: MailAttentionReason } {
+  if (lapseStands({ lapse: seen.lapse, lastAskedAt: seen.listening.lastAskedAt }))
+    return { unattended: true, reason: "lapse" };
+  if (attendanceOf(seen).kind === "unattended") return { unattended: true, reason: "unread_without_listener" };
+  return { unattended: false };
+}
+
 /**
  * Whether a binding's recorded lapse still stands: one was recorded for it,
  * and its listener has not asked since, its ask kept now being `lastAskedAt`
