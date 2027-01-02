@@ -163,7 +163,9 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "readPersonalDelivery",
   "readPersonalInbox",
   "readReplyOutcome",
+  "readSendOutcome",
   "replyFromBrowser",
+  "sendFromBrowser",
   "readPositionList",
   // Presence, computed from a last contact when asked: listing positions computes it, as wake will.
   "presenceOf",

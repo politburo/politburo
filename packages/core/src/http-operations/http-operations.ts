@@ -83,14 +83,21 @@ import {
   type ReplyOutcome,
   replyMessage,
   type SendHost,
+  type SendOutcome,
   type SentMessage,
   sendMessage,
   storedReplyOutcome,
+  storedSendOutcome,
 } from "../message/message-handlers.ts";
 import type { ReplyError, ReplyMessage } from "../message/reply.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
-import { type MessageSender, storedAddressee, storedSessionRecipient } from "../message-party/message-party.ts";
+import {
+  type MessageSender,
+  storedAddressee,
+  storedPositionOrSession,
+  storedSessionRecipient,
+} from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
@@ -1300,6 +1307,44 @@ const sendRoute = messageRoute<SendRequest, SendError | InvalidLimit>(sendReques
   return sendMessage(host, call);
 });
 const replyRoute = messageRoute<ReplyRequest, ReplyError>(replyRequest, replyMessage);
+
+/** Only the checked single target, with no source delivery or collection deadline. */
+export type BrowserSendRequest = Omit<SendRequest, "to" | "collectWithin"> & {
+  readonly to: Extract<SendRequest["to"], { kind: "position" | "session" }>;
+};
+export const browserSendRequest: z.ZodType<BrowserSendRequest> = z.strictObject({
+  ...messageFields,
+  to: storedPositionOrSession,
+});
+type BrowserSend = { readonly caller: PersonCaller; readonly input: BrowserSendRequest };
+
+async function personalSend({ caller, input: request }: BrowserSend) {
+  // Structural typing permits additional fields. A source would change
+  // the fingerprint from a send to a reply.
+  const input = browserSendRequest.parse(request);
+  return {
+    ...input,
+    commandId: await byOwner({ operation: "send", caller, input }),
+    sender: { kind: "person" as const, person: caller.id },
+    sentWith: "browser_session" as const,
+    readsSessions: true,
+  };
+}
+
+/** The directory verified the person. The ordinary send decision checks authority and the target. */
+export async function sendFromBrowser(
+  host: SendHost,
+  call: BrowserSend & { readonly context: CallContext },
+): Promise<Result<SentMessage, SendError>> {
+  return sendMessage(host, { context: call.context, command: await personalSend(call), browserSend: true });
+}
+
+export async function readSendOutcome(
+  host: Pick<Host, "storage">,
+  call: BrowserSend,
+): Promise<SendOutcome | undefined> {
+  return storedSendOutcome(host, await personalSend(call));
+}
 
 /** Private read for the browser. The caller is the person the directory verified. */
 export async function readReplyOutcome(

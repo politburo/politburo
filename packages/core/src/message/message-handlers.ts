@@ -69,7 +69,7 @@ export type SendHost = PageHost & Pick<Host, "notify" | "wake">;
  * hold it.
  */
 export type SentMessage = {
-  /** A person's reply waits for reopening. This describes the current answer, not the stored outcome. */
+  /** A person's reply or browser send waits for reopening. This describes the current answer, not the stored outcome. */
   readonly closedAt?: Instant;
   readonly collectBy?: Instant;
   readonly message: MessageId;
@@ -271,7 +271,7 @@ function recipientPositions(events: readonly StoredEvent[]): readonly PositionId
  */
 export async function sendMessage(
   host: SendHost,
-  call: { readonly command: SendMessage; readonly context: CallContext },
+  call: { readonly command: SendMessage; readonly context: CallContext; readonly browserSend?: true },
 ): Promise<Result<SentMessage, SendError>> {
   const { command, context } = call;
   const message = messageId(context.newId());
@@ -282,11 +282,11 @@ export async function sendMessage(
     context,
   });
   if (!handled.ok) {
-    await wakeRefused(host, { command, refusal: handled.error });
+    await wakeRefused(host, { command, refusal: handled.error }, call.browserSend);
     const { sender: _sender, ...error } = handled.error;
     return err(error);
   }
-  return notifySent(host, { command, events: handled.value });
+  return notifySent(host, { command, events: handled.value }, call.browserSend);
 }
 
 /** Receive the source and send to its exact sender in one command, with the same wake and notify as a send. */
@@ -312,34 +312,59 @@ export async function replyMessage(
   return notifySent(host, { command, events: handled.value });
 }
 
-export type ReplyOutcome = { readonly closedAt?: Instant } & (
+type PersonalOutcome<E> = { readonly closedAt?: Instant } & (
   | { readonly kind: "unknown" | "changed" }
-  | { readonly kind: "refused"; readonly error: ReplyError }
+  | { readonly kind: "refused"; readonly error: E }
   | { readonly kind: "sent"; readonly message: MessageId; readonly deliveries: readonly DeliveryId[] }
 );
 
-/** The command id has the reply route's person scope. Never run the handler or its notifications here. */
-export async function storedReplyOutcome(
+export type ReplyOutcome = PersonalOutcome<ReplyError>;
+export type SendOutcome = PersonalOutcome<SendError>;
+type Personal<C> = C & { readonly sender: Extract<MessageSender, { kind: "person" }> };
+
+export function storedReplyOutcome(
   host: Pick<Host, "storage">,
-  command: ReplyMessage & { readonly sender: Extract<MessageSender, { kind: "person" }> },
+  command: Personal<ReplyMessage>,
 ): Promise<ReplyOutcome | undefined> {
+  return storedPersonalOutcome(host, command, "ReplyMessage", (value) => {
+    const { sender, ...error } = replyRefusal.parse(value);
+    return { sender, error };
+  });
+}
+
+export function storedSendOutcome(
+  host: Pick<Host, "storage">,
+  command: Personal<SendMessage>,
+): Promise<SendOutcome | undefined> {
+  return storedPersonalOutcome(host, command, "SendMessage", (value) => {
+    const { sender, ...error } = sendRefusal.parse(value);
+    return { sender, error };
+  });
+}
+
+/** The route scopes the id to this person. Reads never run the handler or its notifications. */
+async function storedPersonalOutcome<E>(
+  host: Pick<Host, "storage">,
+  command: Personal<Outgoing>,
+  name: "ReplyMessage" | "SendMessage",
+  refusal: (value: unknown) => { sender: MessageSender; error: E },
+): Promise<PersonalOutcome<E> | undefined> {
   return host.storage.transaction(async (tx) => {
     const { model } = await load(tx, RoleBindings, command.topology);
     if (model.rolesOf(command.sender.person).length === 0) return undefined;
     const closed = await readWorkspaceClosed(tx);
     const record = await readOutcome(tx, command.commandId);
-    if (record?.commandName !== "ReplyMessage" || record.fingerprint === undefined)
-      return { ...closed, kind: "unknown" };
+    if (record?.commandName !== name || record.fingerprint === undefined) return { ...closed, kind: "unknown" };
     if (record.fingerprint !== (await sendFingerprint(command))) return { ...closed, kind: "changed" };
     const stored = record.outcome;
     if (stored.kind === "error") {
-      const { sender, ...error } = replyRefusal.parse(stored.error);
+      const { sender, error } = refusal(stored.error);
       if (!sameSender(sender, command.sender)) throw sentByAnother(command);
       return { ...closed, kind: "refused", error };
     }
-    if (stored.kind !== "events") throw new Error("A successful reply recorded no events");
+    if (stored.kind !== "events") throw new Error("A successful message recorded no events");
     const events = await readLog(tx, { after: stored.first - 1, limit: stored.last - stored.first + 1 });
-    const sent = outcome(events, command.source);
+    const sent = outcome(events, "source" in command ? command.source : undefined);
     if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
     return {
       ...closed,
@@ -353,6 +378,7 @@ export async function storedReplyOutcome(
 async function wakeRefused(
   host: SendHost,
   { command, refusal }: { readonly command: Outgoing; readonly refusal: ReplyRefusal },
+  browserSend = false,
 ): Promise<void> {
   const { sender, ...error } = refusal;
   if (error.code === "send_request_changed") return;
@@ -362,7 +388,11 @@ async function wakeRefused(
   // after its commit and before it asked wake has its alarm asked for here,
   // as a retry that is given the outcome asks below.
   const due = await host.storage.transaction(async (tx) => {
-    if ("source" in command && sender.kind === "person" && (await readWorkspaceClosed(tx)) !== undefined)
+    if (
+      (browserSend || "source" in command) &&
+      sender.kind === "person" &&
+      (await readWorkspaceClosed(tx)) !== undefined
+    )
       return undefined;
     return earliestStoredMark(tx, command);
   });
@@ -377,6 +407,7 @@ async function wakeRefused(
 async function notifySent(
   host: SendHost,
   { command, events }: { readonly command: Outgoing; readonly events: readonly StoredEvent[] },
+  browserSend = false,
 ): Promise<Result<SentMessage, never>> {
   const sent = outcome(events, "source" in command ? command.source : undefined);
   if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
@@ -397,7 +428,7 @@ async function notifySent(
   const pending = await host.storage.transaction(async (tx) => {
     // Closing can overtake the commit. Reopening wakes the retained marks.
     // Check the role again before disclosing a later closure to the sender.
-    if ("source" in command && command.sender.kind === "person") {
+    if ((browserSend || "source" in command) && command.sender.kind === "person") {
       const { model } = await load(tx, RoleBindings, command.topology);
       const admitted = model.rolesOf(command.sender.person).length > 0;
       const closed = await readWorkspaceClosed(tx);
