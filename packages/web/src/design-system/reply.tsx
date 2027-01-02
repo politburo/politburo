@@ -1,4 +1,4 @@
-import { type Secret, visibleLine } from "@politburo/core";
+import { type Secret, standingInvitePattern, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import { Body } from "./text.tsx";
 export type ReplyView = {
@@ -58,6 +58,7 @@ export function Reply({
       data-state={m.state}
       data-id={m.id}
       data-previous={m.previous}
+      data-blocked={standingInvitePattern}
       data-action="input->reply#save submit->reply#submit"
     >
       <input type="hidden" name="command" value={m.command} />

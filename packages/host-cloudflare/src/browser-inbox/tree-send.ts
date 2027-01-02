@@ -45,7 +45,7 @@ export async function recovery(session: Session, address: Address): Promise<{ pr
   const scope = [address.workspace, address.topology, address.position];
   return {
     prefix: (await proof(session, ["tree-send-tab", ...scope])).reveal(),
-    check: await proof(session, ["tree-send-previous", ...scope]),
+    check: await proof(session, [address.numbered ? "tree-send-position" : "tree-send-previous", ...scope]),
   };
 }
 
@@ -116,8 +116,7 @@ export async function submitSend(
   const valid = async (state: string) =>
     matches(form.get("csrf") ?? "", await signed(session, address, destination, nonce, state, fields));
   if (action === "previous") {
-    if (address.numbered || stored || !matches(form.get("csrf") ?? "", (await recovery(session, address)).check))
-      return deny();
+    if (stored || !matches(form.get("csrf") ?? "", (await recovery(session, address)).check)) return deny();
   } else if (action === "send" || action === "recover") {
     if ((action === "send" && stored) || !(await valid("write"))) return deny();
   } else if (

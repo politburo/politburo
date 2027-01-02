@@ -150,7 +150,13 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
   const subject = selected ? "this position" : team ? "this team" : topology ? "this topology" : "this workspace";
   const today = new Date(tree.at).toISOString().slice(0, 10);
   return {
-    ...(view.send && selected && !selected.retired && !before
+    ...(view.send &&
+    selected &&
+    !before &&
+    (!selected.retired ||
+      view.send.form?.readOnly ||
+      view.send.form?.state === "pending" ||
+      (!view.send.form && (view.send.recovery || view.send.unconfirmed)))
       ? { send: { ...view.send, numbered: view.address === "position", closed: tree.closedAt !== undefined } }
       : {}),
     title: visibleLine(label),

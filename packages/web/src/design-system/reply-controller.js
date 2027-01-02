@@ -27,11 +27,16 @@ class ReplyController extends Controller {
       return;
     }
     this.fields = form.elements;
+    this.blocked = new RegExp(form.dataset.blocked);
     const state = form.dataset.state;
     const write = form.querySelector("textarea");
     if (write) write.rows = 1;
     try {
-      const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+      let saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+      if (this.sensitive(saved) || this.sensitive(saved?.draft)) {
+        sessionStorage.removeItem(this.key);
+        saved = null;
+      }
       if (state === "pending" || state === "retry") this.save(true);
       else this.restore(saved);
     } catch {
@@ -50,6 +55,9 @@ class ReplyController extends Controller {
         target.focus();
       });
     }
+  }
+  sensitive(fields) {
+    return fields && (this.blocked.test(fields.body) || this.blocked.test(fields.reference));
   }
   restore(saved) {
     const form = this.element;
@@ -75,7 +83,7 @@ class ReplyController extends Controller {
       form.querySelector(".reply-edit").hidden = true;
       form.querySelector(".reply-pending").hidden = false;
       form.querySelector(".bubble .body").textContent = saved.body;
-      if (changed) {
+      if (changed && !this.sensitive(next)) {
         try {
           sessionStorage.setItem(this.key, JSON.stringify({ ...saved, draft: next }));
         } catch {
@@ -139,6 +147,11 @@ class ReplyController extends Controller {
     this.resize();
     try {
       const { body, reference, kind, attempt } = this.fields;
+      if (this.sensitive({ body: body.value, reference: reference.value })) {
+        this.element.querySelector(".reply-warning").textContent =
+          "Remove the standing invite. These changes were not saved or sent.";
+        return false;
+      }
       // A replayed POST can describe an older attempt than the tab's
       // current draft. Neither showing it nor checking it owns that draft.
       const checking = attempt.value || ["pending", "retry"].includes(this.element.dataset.state);
@@ -196,6 +209,7 @@ class ReplyController extends Controller {
     }
     if (!this.unsaved && !this.save(true)) {
       event.preventDefault();
+      if (this.sensitive({ body: this.fields.body.value, reference: this.fields.reference.value })) return;
       this.warn(
         "Nothing was sent this time. Copy your message before leaving. Try again when this tab can save drafts.",
       );
@@ -204,6 +218,7 @@ class ReplyController extends Controller {
     // Keep successful controls in the POST and the live region accessible
     // even when the browser stops navigation before receiving the response.
     this.submitting = true;
+    form.dataset.submitting = "yes";
     for (const group of form.querySelectorAll(".reply-edit, .reply-pending")) group.hidden = true;
     if (this.unsaved) this.showUnsaved(true);
     else

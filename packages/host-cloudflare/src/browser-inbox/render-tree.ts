@@ -92,7 +92,7 @@ export async function renderTree(request: Request, directory: Directory): Promis
     address && tree.conversation
       ? {
           form: form && { ...form, action: location },
-          ...(!address.numbered && !attempt ? { recovery: await recovery(session, address) } : {}),
+          ...((!address.numbered || !target) && !attempt ? { recovery: await recovery(session, address) } : {}),
           direct: target?.actions.includes("direct") ?? false,
           alternate: address.numbered ? latest : tree.numbered ? numbered : undefined,
           latest,

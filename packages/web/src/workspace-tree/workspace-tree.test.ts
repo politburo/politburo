@@ -1,4 +1,4 @@
-import { instant, normaliseTopology, parsePositionKey, positionId, type WorkspaceTree } from "@politburo/core";
+import { instant, normaliseTopology, parsePositionKey, positionId, Secret, type WorkspaceTree } from "@politburo/core";
 import { expect, it } from "vitest";
 import { readTreeQuery } from "./query.ts";
 import { presentTree } from "./workspace-tree-presenter.ts";
@@ -176,4 +176,44 @@ it("rejects ambiguous or incomplete thread selections without widening the read"
     "with=me&extra=1",
   ])
     expect(readTreeQuery(new URLSearchParams(`workspace=studio&${query}`))).toBeUndefined();
+});
+
+it("keeps results and check-only recovery on a retired position without offering a new send", async () => {
+  const query = readTreeQuery(new URLSearchParams("workspace=studio&with=me&topology=build&position=prior"));
+  if (!query) throw new Error("Missing query");
+  const send = {
+    direct: false,
+    latest: "/latest",
+    alternate: undefined,
+    unconfirmed: false,
+    recovery: { prefix: "sample", check: new Secret("sample") },
+  };
+  const view = {
+    ...query,
+    workspace: "studio",
+    tree: { ...tree, conversation: { admissionTopology: doc.topology, entries: [] } },
+  };
+  const assets = { stylesheet: "/theme", turbo: "/tree.js" };
+  const page = await treePage({ ...view, send: { ...send, form: undefined } }, assets).text();
+  expect(page).toContain("data-earlier");
+  expect(page).not.toMatch(/textarea|Write to|Retry identical/);
+  const form = {
+    label: "session 2",
+    command: "2:sample",
+    id: "sample",
+    draft: "sample",
+    previous: "sample",
+    csrf: new Secret("sample"),
+    notice: "Message refused.",
+    kind: "inform",
+    reference: "",
+    fresh: false,
+    body: "Text before retirement",
+    state: "refused",
+    readOnly: true,
+  } as const;
+  const result = await treePage({ ...view, send: { ...send, form } }, assets).text();
+  expect(result).toContain("Text before retirement");
+  expect(result).toContain("Message refused.");
+  expect(result).not.toMatch(/textarea|Write another|Retry identical|Choose a recipient again/);
 });
