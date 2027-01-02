@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { Storage } from "../storage/storage.ts";
-import { appliedTopologyAnswer, type BrowserSendRequest, browserSendRequest, sentAnswer } from "./http-operations.ts";
+import {
+  appliedTopologyAnswer,
+  type BrowserSendRequest,
+  browserSendRequest,
+  issuedEnrolmentCodeAnswer,
+  sentAnswer,
+} from "./http-operations.ts";
 
 let world: HttpWorld;
 const owner = { person: "owner-login" };
@@ -182,3 +188,35 @@ it.each([false, true])(
     expect((await world.log()).filter((e) => e.type === "MessageStored")).toHaveLength(1);
   },
 );
+
+it("never substitutes a successor for a reviewed generation, even after a lost answer", async () => {
+  const { input } = await prepare();
+  async function join(id: string) {
+    const { code } = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: `issue-${id}`, topology, position: input.to.position },
+          owner,
+        ),
+      ),
+    );
+    resultOf(await world.post("report_in", { commandId: `join-${id}`, code }));
+  }
+  await join("original");
+  const exact = browserSendRequest.parse({
+    ...input,
+    to: { kind: "session", position: input.to.position, generation: 1 },
+  });
+  const first = made(await submit(exact));
+  await join("replacement");
+  expect(await check(exact)).toEqual({ kind: "sent", ...first });
+  expect(made(await submit(exact))).toEqual(first);
+  const changed = browserSendRequest.parse({ ...exact, to: { ...exact.to, generation: 2 } });
+  expect(await submit(changed)).toMatchObject({ ok: false, error: { code: "send_request_changed" } });
+  expect(await submit({ ...exact, commandId: command("fresh") })).toMatchObject({
+    ok: false,
+    error: { code: "message_recipient_session_not_current" },
+  });
+  expect((await world.log()).filter((e) => e.type === "MessageStored")).toHaveLength(1);
+});
