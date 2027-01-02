@@ -2,6 +2,7 @@ import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
+import { fillWorkspace } from "./full-socket.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 test("a visible inbox receives a new row, loses its connection and retries", async ({
@@ -77,6 +78,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (action === "open")
           return route.fulfill({
             json: {
+              reportsCapacity: true,
               coverage: incomplete ? "subtotal" : "known",
               continuity: "gallery",
               form: { page: "example", revision: 0, csrf: "" },
@@ -144,11 +146,12 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         live = true;
         await page.reload();
         const status = page.locator("#status");
-        await expect(status).toContainText("Current at");
+        await expect(status).toHaveText("Live");
         await still("empty");
         arrived = true;
         socket?.send("changed");
         await expect(page.locator(".mail-row")).toHaveCount(1);
+        await expect(status).toHaveText("Live");
         await still("arrival");
         failure = true;
         socket?.send("changed");
@@ -158,18 +161,30 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await still("stale");
         failure = false;
         await page.keyboard.press("Enter");
-        await expect(status).toContainText("Current at");
+        await expect(status).toHaveText("Live");
         await still("reconnected");
+        await page.evaluate(fillWorkspace, "/example");
+        await page.evaluate(() => {
+          window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+          window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        });
+        await expect(status).toContainText("Workspace full");
+        await retry.focus();
+        await still("full");
+        await page.evaluate(() => document.dispatchEvent(new Event("available")));
+        await page.keyboard.press("Enter");
+        await expect(status).toHaveText("Live");
+        await still("available");
         incomplete = true;
         await page.reload();
         await expect(status).toContainText("Coverage incomplete");
         await still("incomplete");
         incomplete = false;
         await retry.click();
-        await expect(status).toContainText("Current at");
+        await expect(status).toHaveText("Live");
         await page.locator(".mail-row button").click();
         await expect(page.locator(".mail-detail")).toBeVisible();
-        await expect(status).toContainText("Current at");
+        await expect(status).toHaveText("Live");
         const draft = page.locator(".composer textarea");
         await draft.fill("Please use matte paper.");
         await still("conversation");
@@ -198,7 +213,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           held = undefined;
           release.resolve();
         }
-        await expect(status).toContainText("Current at");
+        await expect(status).toHaveText("Live");
         await leave();
         incomplete = missing = true;
         await resume();
@@ -207,7 +222,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await still("unconfirmed");
         incomplete = missing = false;
         await retry.click();
-        await expect(status).toContainText("Current at");
+        await expect(status).toHaveText("Live");
         await expect(draft).toHaveValue("Please use matte paper.");
         await page.getByText("Add a reference", { exact: true }).click();
         await draft.focus();

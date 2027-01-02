@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
+import { fillWorkspace } from "./full-socket.ts";
 
 const origin = "https://inbox.invalid";
 function file(path: string) {
@@ -17,6 +18,7 @@ async function setup(page: Page, names = ["a"], shared = false) {
     posts: string[];
     frames: Map<string, WebSocketRoute>;
     mail: Map<string, string[]>;
+    reportsCapacity?: boolean | string;
     opens: number;
     signOut: boolean;
     wrongParent: boolean;
@@ -66,6 +68,7 @@ async function setup(page: Page, names = ["a"], shared = false) {
           form: { page: String(state.opens), csrf: "initial", revision: 0 },
           refresh: "/workspaces?live=refresh",
           sockets,
+          reportsCapacity: state.reportsCapacity,
           continuity: state.continuity === undefined ? "same" : state.continuity,
           coverage: state.complete === false ? (sockets.length ? "subtotal" : "unavailable") : "known",
         },
@@ -110,7 +113,7 @@ async function setup(page: Page, names = ["a"], shared = false) {
 
 async function start(page: Page) {
   await page.goto(`${origin}/workspaces`);
-  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.locator("#status")).toHaveText("Live");
 }
 
 test("serializes separate sockets and coalesces changes during a read", async ({ page }) => {
@@ -263,7 +266,7 @@ test("a dropped connection backs off and Retry cancels the pending reconnect", a
   await expect(page.getByText("Retry")).toBeVisible();
   await page.clock.fastForward(1100);
   await expect.poll(() => s.opens).toBe(2);
-  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.locator("#status")).toHaveText("Live");
   await s.frames.get("a")?.close();
   await expect(page.getByText("Retry")).toBeVisible();
   await page.getByText("Retry").click();
@@ -339,7 +342,7 @@ for (const mode of ["none", "partial", "refusal"]) {
     s.denied = false;
     s.names = ["a"];
     await page.getByText("Retry").click();
-    await expect(page.locator("#status")).toContainText("Current at");
+    await expect(page.locator("#status")).toHaveText("Live");
     await expect(page.getByLabel("Draft")).toHaveValue(mode === "refusal" ? "" : "unsent");
   });
 }
@@ -352,14 +355,14 @@ test("missing retained body offers one explicit fresh read", async ({ page }) =>
   s.posts.length = 0;
   s.frames.get("a")?.send("changed");
   await expect(page.getByText("Retry")).toBeVisible();
-  await expect(page.locator("#status")).not.toContainText("Current at");
+  await expect(page.locator("#status")).not.toHaveText("Live");
   expect(s.posts).toEqual(["a"]);
   expect(s.opens).toBe(1);
   s.names = ["b"];
   s.refresh = false;
   s.denied = false;
   await page.getByText("Retry").click();
-  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.locator("#status")).toHaveText("Live");
   expect(s.opens).toBe(2);
 });
 
@@ -371,7 +374,7 @@ test("a rejected form clears private state and allows a fresh page", async ({ pa
   await expect(page.getByLabel("Draft")).toHaveValue("");
   s.failure = 0;
   await page.getByText("Retry").click({ timeout: 2000 });
-  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.locator("#status")).toHaveText("Live");
   await expect(page.getByLabel("Draft")).toHaveValue("");
   expect(s.opens).toBe(2);
 });
@@ -455,7 +458,7 @@ test("complete absence clears a selection even if access returns", async ({ page
   await visible(page, false);
   s.names = [];
   await visible(page, true);
-  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.locator("#status")).toHaveText("Live");
   await expect(page.locator("#list button")).toHaveCount(0);
   await visible(page, false);
   s.names = ["a"];
@@ -486,7 +489,7 @@ test("simultaneous drops spread reconnects across tabs and show the outage", asy
     await expect.poll(counts).toEqual([2, 1]);
     await Promise.all(tabs.map(({ page }) => page.clock.fastForward(300)));
     await expect.poll(counts).toEqual([2, 2]);
-    for (const { page } of tabs) await expect(page.locator("#status")).toContainText("Current at");
+    for (const { page } of tabs) await expect(page.locator("#status")).toHaveText("Live");
   } finally {
     await Promise.all(tabs.map(({ page }) => page.close()));
   }
@@ -537,7 +540,7 @@ for (const selection of [true, false]) {
     });
     await visible(page, false);
     await visible(page, true);
-    await expect(page.locator("#status")).toContainText("Current at");
+    await expect(page.locator("#status")).toHaveText("Live");
     expect(await list.evaluate((el) => el.scrollTop)).toBe(45);
     if (selection) await expect(page.getByLabel("Draft")).toHaveValue("saved");
   });
@@ -561,3 +564,140 @@ test("visible retry hides a previous reader until the new answer is checked", as
   expect(await page.locator("#list").evaluate((el) => el.scrollTop + el.clientHeight === el.scrollHeight)).toBe(true);
   await expect(page.getByLabel("Draft")).toHaveValue("");
 });
+
+test("new mail does not repeat the live announcement", async ({ page }) => {
+  const s = await setup(page);
+  await start(page);
+  const status = page.locator("#status");
+  await status.evaluate((el) => {
+    new MutationObserver(() => el.setAttribute("data-announced", "again")).observe(el, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  s.mail.set("a", ["delivery"]);
+  s.frames.get("a")?.send("changed");
+  await expect(page.getByText("delivery")).toBeVisible();
+  await expect(status).toHaveText("Live");
+  await expect(status).not.toHaveAttribute("data-announced", "again");
+  await s.frames.get("a")?.close();
+  await expect(status).toContainText("Not live · Last current at");
+});
+
+test("a full workspace waits five minutes across restarts without stopping the other workspace", async ({ page }) => {
+  const s = await setup(page, ["a", "b"]);
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  s.reportsCapacity = true;
+  await page.addInitScript(fillWorkspace, "/a");
+  await page.goto(origin);
+  const status = page.locator("#status");
+  await expect(status).toContainText("Workspace full");
+  await expect.poll(() => s.posts).toEqual(["b"]);
+  s.mail.set("b", ["still updating"]);
+  s.frames.get("b")?.send("changed");
+  await expect(page.getByText("still updating")).toBeVisible();
+  await expect(status).toContainText("Workspace full");
+  await page.clock.fastForward(100000);
+  await visible(page, false);
+  await visible(page, true);
+  await expect.poll(() => s.posts.length).toBe(3);
+  await s.frames.get("b")?.close();
+  await expect(status).toContainText("Not live");
+  await page.clock.fastForward(1100);
+  await expect.poll(() => s.posts.length).toBe(4);
+  await page.clock.fastForward(198899);
+  await expect(page.locator("html")).toHaveAttribute("data-attempts", "1");
+  await page.clock.fastForward(1);
+  await expect(page.locator("html")).toHaveAttribute("data-attempts", "2");
+  await expect(status).toContainText("Workspace full");
+  expect(s.opens).toBe(3);
+  expect(s.posts).toEqual(["b", "b", "b", "b"]);
+  await page.evaluate(() => document.dispatchEvent(new Event("available")));
+  s.mail.set("a", ["caught up"]);
+  await page.getByText("Retry").click();
+  await expect(status).toHaveText("Live");
+  await expect(page.getByText("caught up")).toBeVisible();
+  expect(s.opens).toBe(3);
+  expect(s.posts).toEqual(["b", "b", "b", "b", "a"]);
+  await page.clock.fastForward(300000);
+  expect(s.posts).toHaveLength(5);
+});
+
+for (const capability of [undefined, false, "true"])
+  test(`only explicit support offers protocols, legacy handshake for ${capability}`, async ({ page }) => {
+    const s = await setup(page);
+    if (capability !== undefined) s.reportsCapacity = capability;
+    await page.addInitScript(() => {
+      const Ordinary = WebSocket;
+      Object.defineProperty(window, "WebSocket", {
+        value: function legacy(url: URL, protocols?: string[]) {
+          if (protocols) throw new Error("Older server cannot select a protocol");
+          return new Ordinary(url);
+        },
+      });
+    });
+    await page.goto(origin);
+    await expect(page.locator("#status")).toHaveText("Live");
+    expect(s.posts).toEqual(["a"]);
+  });
+
+test("an older opening response cannot shorten a known capacity wait", async ({ page }) => {
+  const s = await setup(page);
+  s.reportsCapacity = true;
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await page.addInitScript(fillWorkspace, "/a");
+  await page.goto(origin);
+  await expect(page.locator("#status")).toContainText("Workspace full");
+  delete s.reportsCapacity;
+  await visible(page, false);
+  await visible(page, true);
+  await expect.poll(() => s.opens).toBe(2);
+  await expect(page.locator("#status")).toContainText("Workspace full");
+  await page.clock.fastForward(299999);
+  expect(s.posts).toEqual([]);
+  expect(s.frames.size).toBe(0);
+  await page.clock.fastForward(1);
+  await expect(page.locator("#status")).toHaveText("Live");
+  expect(s.posts).toEqual(["a"]);
+  expect(s.opens).toBe(2);
+});
+
+for (const failure of ["drop", "timeout"])
+  test(`one manual Retry includes a previously full workspace after another socket's ${failure}`, async ({ page }) => {
+    const s = await setup(page, ["a", "b"]);
+    s.reportsCapacity = true;
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+    await page.addInitScript(fillWorkspace, "/a");
+    await page.goto(origin);
+    const status = page.locator("#status");
+    await expect(status).toContainText("Workspace full");
+    await expect.poll(() => s.posts).toEqual(["b"]);
+    if (failure === "drop") {
+      await s.frames.get("b")?.close();
+    } else {
+      await visible(page, false);
+      await page.evaluate(() => {
+        // Only B upgrades on return. A is still cooling down.
+        Object.defineProperty(window, "WebSocket", {
+          configurable: true,
+          value: class Held {
+            close() {}
+          },
+        });
+      });
+      await visible(page, true);
+      await expect(status).toContainText("Workspace full");
+      await page.clock.fastForward(10000);
+    }
+    await expect(status).toContainText("Refresh needed");
+    await page.evaluate(() => document.dispatchEvent(new Event("available")));
+    s.mail.set("a", ["recovered"]);
+    await page.getByText("Retry").click();
+    await expect(status).toHaveText("Live", { timeout: 1200 });
+    await expect(page.getByText("recovered")).toBeVisible();
+    expect(s.posts.filter((name) => name === "a")).toHaveLength(1);
+  });

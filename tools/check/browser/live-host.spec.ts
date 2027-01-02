@@ -68,7 +68,7 @@ test("an ordinary inbox follows a local delivery without opening the message", a
   const baseline = updates;
   const started = sockets.length;
   await expect.poll(() => updates - baseline, { timeout: 15000 }).toBe(1);
-  await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
+  await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
   expect(sockets.slice(started)).toEqual(["/workspaces"]);
   await send("after-connection");
   await expect(page.getByText("after-connection", { exact: true })).toHaveCount(1);
@@ -108,7 +108,7 @@ for (const click of [true, false])
     await page.locator(".mail-row button").click();
     const detail = page.locator(".mail-detail");
     const toggle = detail.getByText("Add a reference", { exact: true });
-    await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
+    await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
     await toggle.click();
     await send("second");
     const more = page.getByText("New messages", { exact: true });
@@ -132,7 +132,7 @@ test("an oversized open on Back offers ordinary checked navigation", async ({ pa
   await send("protected");
   await signIn(page);
   await page.goto(`${origin}/workspaces?workspace=${name}`);
-  await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
+  await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
   await page.route("**/workspaces?*live=open*", (route) => route.fulfill({ status: 409 }));
   await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
@@ -196,7 +196,7 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
       });
     });
     await page.goto("/workspaces?in=shop&delivery=one");
-    await expect(page.locator("#status")).toContainText("Current at");
+    await expect(page.locator("#status")).toHaveText("Live");
     const draft = page.locator(".composer textarea");
     await draft.fill("Still writing");
     await page.locator(".mail-row").evaluate((row) => {
@@ -298,7 +298,7 @@ for (const changed of [false, true]) {
     await page.goto("/workspaces?workspace=shop&in=shop&delivery=one");
     const status = page.locator("#status");
     const picker = page.locator('select[name="workspace"]');
-    await expect(status).toContainText("Current at");
+    await expect(status).toHaveText("Live");
     await picker.selectOption("shop", { force: true });
     missing = true;
     await page.evaluate(() => {
@@ -317,7 +317,7 @@ for (const changed of [false, true]) {
     }
     missing = false;
     await page.locator("[data-live-retry]").click();
-    await expect(status).toContainText("Current at");
+    await expect(status).toHaveText("Live");
     await expect(picker).toHaveValue(changed ? "" : "shop", { timeout: 1000 });
   });
 }
@@ -374,7 +374,7 @@ for (const scenario of ["reply", "notice", "background"]) {
       await expect(page.locator(".mail-panes")).toBeHidden({ timeout: 1000 });
       return;
     }
-    await expect(page.locator("#status")).toContainText("Current at");
+    await expect(page.locator("#status")).toHaveText("Live");
     if (scenario === "notice") {
       await expect(page.locator('.thread > p[role="status"]')).toHaveCount(1, { timeout: 1000 });
       return;
@@ -389,3 +389,74 @@ for (const scenario of ["reply", "notice", "background"]) {
     await expect(page.locator(".mail-detail")).toHaveCount(0, { timeout: 1500 });
   });
 }
+
+test("a full workspace signals capacity to an opted-in browser without a page slot", async ({ page }) => {
+  const name = `full-${crypto.randomUUID()}`;
+  const send = await workspace(name);
+  await signIn(page);
+  // Keep the authenticated origin but stop the inbox's own subscriptions.
+  await page.goto(`${origin}/empty-test-page`);
+  const results = await page.evaluate(async (workspace) => {
+    const response = await fetch(`/workspaces?live=open&workspace=${workspace}`);
+    const opening = await response.json();
+    if (opening.reportsCapacity !== true || opening.sockets.length !== 1) throw new Error("Missing advertised socket");
+    // Older scripts use the address from this response and omit the protocols.
+    const url = new URL(opening.sockets[0].address, location.href);
+    url.protocol = "ws:";
+    const held: WebSocket[] = [];
+    for (let n = 0; n < 10; n++) {
+      const socket = n === 0 ? new WebSocket(url, ["inbox-live", "inbox-full"]) : new WebSocket(url);
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve();
+        socket.onclose = () => reject(new Error(`Could not fill workspace at ${n}`));
+      });
+      if (n === 0 && socket.protocol !== "inbox-live") throw new Error("Missing live protocol");
+      if (n > 0 && socket.protocol) throw new Error("Unexpected protocol for legacy client");
+      held.push(socket);
+    }
+    const attempts = [];
+    for (let n = 0; n < 3; n++) {
+      const socket = new WebSocket(url, ["inbox-live", "inbox-full"]);
+      let protocol = "";
+      let frames = 0;
+      socket.onmessage = () => frames++;
+      socket.onopen = () => {
+        protocol = socket.protocol;
+      };
+      const code = await new Promise<number>((resolve) => {
+        socket.onclose = (event) => resolve(event.code);
+      });
+      attempts.push({ protocol, frames, code });
+    }
+    document.addEventListener("release", () => {
+      let remaining = held.length;
+      for (const socket of held) {
+        socket.onclose = () => {
+          if (!--remaining) document.title = "Released";
+        };
+        socket.close();
+      }
+    });
+    return attempts;
+  }, name);
+  expect(results).toEqual(Array(3).fill({ protocol: "inbox-full", frames: 0, code: 4429 }));
+  const reader = await page.context().newPage();
+  let refreshes = 0;
+  reader.on("request", (request) => {
+    if (new URL(request.url()).searchParams.get("live") === "refresh") refreshes++;
+  });
+  await reader.goto(`${origin}/workspaces?workspace=${name}`);
+  const status = reader.locator("#status");
+  await expect(status).toContainText("Workspace full");
+  expect(refreshes).toBe(0);
+  await send("while-full");
+  await expect(reader.locator(".mail-row")).toHaveCount(0);
+  await page.evaluate(() => document.dispatchEvent(new Event("release")));
+  await expect(page).toHaveTitle("Released");
+  await reader.locator("[data-live-retry]").click();
+  await expect(status).toHaveText("Live");
+  await expect(reader.getByText("while-full", { exact: true })).toBeVisible();
+  expect(refreshes).toBe(1);
+  await send("after-retry");
+  await expect(reader.getByText("after-retry", { exact: true })).toBeVisible();
+});

@@ -104,8 +104,14 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
       retry.hidden = false;
       retry.onclick = again;
     },
-    current(at) {
-      status.textContent = `Current at ${at.toLocaleTimeString()}`;
+    full(again) {
+      const text = "Not live · Workspace full. Automatic updates paused there.";
+      if (status.textContent !== text) status.textContent = text;
+      retry.hidden = false;
+      retry.onclick = again;
+    },
+    current() {
+      if (status.textContent !== "Live") status.textContent = "Live";
       retry.hidden = true;
     },
     stale(last, again) {

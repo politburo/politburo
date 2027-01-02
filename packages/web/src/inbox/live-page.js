@@ -50,7 +50,7 @@ export function watchPage(root, times) {
     newer.hidden = !pendingDetail;
   };
   function message(text, again) {
-    status.textContent = text;
+    if (status.textContent !== text) status.textContent = text;
     bar.hidden = false;
     retry.hidden = !again;
     const refresh = coverage.querySelector("[data-retry]");
@@ -288,9 +288,14 @@ export function watchPage(root, times) {
         if (node) list.scrollTop += node.getBoundingClientRect().top - offset;
       }
     },
-    current(at) {
+    full(again) {
+      const count = coverage.querySelector('[role="status"]');
+      if (count.textContent === "Checking unread count") count.textContent = "Refresh for unread count";
+      message("Not live · Workspace full. Automatic updates paused there.", again);
+    },
+    current() {
       panes.hidden = false;
-      message(`Current at ${at.toLocaleTimeString()}`);
+      message("Live");
     },
     incomplete(again) {
       panes.hidden = false;

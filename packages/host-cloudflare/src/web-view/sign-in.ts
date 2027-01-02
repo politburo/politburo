@@ -129,9 +129,23 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
       )
         return failure(403);
       if (!name.ok || url.searchParams.size !== 2) return failure(400);
-      return env.WORKSPACE.getByName(name.value).fetch(
-        new Request(new URL("/private/page-socket", origin), { headers: { cookie, origin, upgrade: "websocket" } }),
+      const capacity = /^inbox-live[ \t]*,[ \t]*inbox-full$/.test(request.headers.get("sec-websocket-protocol") ?? "");
+      const headers = new Headers({ cookie, origin, upgrade: "websocket" });
+      if (capacity) headers.set("Sec-WebSocket-Protocol", "inbox-live");
+      const answer = await env.WORKSPACE.getByName(name.value).fetch(
+        new Request(new URL("/private/page-socket", origin), { headers }),
       );
+      // Browsers hide the status of a failed upgrade. Only an authenticated
+      // capacity refusal may open the transient socket, never a generic 429.
+      if (!capacity || answer.status !== 429 || answer.headers.get("Page-Capacity") !== "full") return answer;
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      pair[1].close(4429);
+      return new Response(null, {
+        status: 101,
+        webSocket: pair[0],
+        headers: { "Sec-WebSocket-Protocol": "inbox-full" },
+      });
     }
     const headers = new Headers({ cookie });
     if (request.method === "POST") {
