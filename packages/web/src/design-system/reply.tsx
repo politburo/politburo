@@ -20,8 +20,10 @@ export type ReplyView = {
 export function Reply({
   model: m,
   send,
+  recipient,
 }: {
   readonly model: ReplyView;
+  readonly recipient?: string;
   readonly send?: { direct: boolean };
 }): JSX.Element {
   if (m.readOnly)
@@ -72,6 +74,42 @@ export function Reply({
         </>
       ) : (
         <div class="reply-edit">
+          <div class="reply-to">
+            To <strong dir="auto">{recipient ?? visibleLine(m.label)}</strong>
+            {recipient && ` · ${m.label}`}
+          </div>
+          <div class="reply-reference">
+            <details open={!!m.reference || invalid}>
+              <summary>
+                Add a reference
+                <bdi class="reply-chip" />
+              </summary>
+              <label>
+                Reference (optional)
+                <input
+                  type="text"
+                  name="reference"
+                  value={m.reference}
+                  aria-invalid={invalid ? "true" : undefined}
+                  aria-describedby={invalid ? "reference-error" : undefined}
+                />
+              </label>
+              {invalid && (
+                <p class="reply-error" id="reference-error" role="status">
+                  {m.notice}
+                </p>
+              )}
+            </details>
+            <button
+              type="button"
+              class="reply-remove"
+              aria-label="Remove reference"
+              data-action="reply#removeReference"
+              hidden
+            >
+              ×
+            </button>
+          </div>
           <div class="reply-kind" role="radiogroup" aria-label="Message kind">
             <label>
               <input type="radio" name="kind" value="inform" checked={m.kind === "inform"} /> Inform
@@ -82,24 +120,6 @@ export function Reply({
               </label>
             )}
           </div>
-          <details open={!!m.reference || invalid}>
-            <summary>Add a reference</summary>
-            <label>
-              Reference (optional)
-              <input
-                type="text"
-                name="reference"
-                value={m.reference}
-                aria-invalid={invalid ? "true" : undefined}
-                aria-describedby={invalid ? "reference-error" : undefined}
-              />
-            </label>
-            {invalid && (
-              <p class="reply-error" id="reference-error" role="status">
-                {m.notice}
-              </p>
-            )}
-          </details>
           {m.fresh && <p class="reply-receipt">Sending also marks this message received.</p>}
           {m.notice && !invalid && (
             <p class={m.state === "sent" ? "reply-receipt" : "reply-error"} role="status">

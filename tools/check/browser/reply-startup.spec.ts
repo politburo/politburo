@@ -270,3 +270,28 @@ test("stopping Check with a full tab keeps the copy and explains how to reopen t
   await expect(form.locator('[name="attempt"]')).toHaveValue("pending");
   expect(posts).toHaveLength(1);
 });
+
+test("the writing card keeps draft text and kind when its reference is removed", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  const card = page.locator("form.composer");
+  await expect(card).toHaveCSS("border-radius", "22px");
+  await expect(card.locator(".reply-to")).toContainText("app/dispatch");
+  const send = card.getByRole("button", { name: "Send reply" });
+  const quiet = await send.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await card.getByRole("radio", { name: "Ask for work" }).check();
+  await card.getByText("Add a reference").press("Enter");
+  const reference = card.getByLabel("Reference (optional)");
+  await reference.fill("urn:print:17");
+  await card.getByText("Add a reference").press("Enter");
+  const field = card.locator("textarea");
+  await field.fill("Ready to print");
+  await expect(send).not.toHaveCSS("background-color", quiet);
+  await expect(card.locator(".reply-chip")).toHaveText("urn:print:17");
+  await card.getByRole("button", { name: "Remove reference" }).press("Enter");
+  await expect(field).toBeFocused();
+  await page.reload();
+  await expect(field).toHaveValue("Ready to print");
+  await expect(reference).toHaveValue("");
+  await expect(card.getByRole("radio", { name: "Ask for work" })).toBeChecked();
+  await expect(card.getByRole("button", { name: "Remove reference" })).toHaveCount(0);
+});

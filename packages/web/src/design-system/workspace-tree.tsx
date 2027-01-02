@@ -235,7 +235,7 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
       )}
       {send.unconfirmed && <p role="status">Send unconfirmed. Check the result before sending again.</p>}
       {form ? (
-        <Reply model={form} send={send} />
+        <Reply model={form} send={send} recipient={row.path} />
       ) : (
         !row.retired && (
           <p>{numbered ? "This position cannot receive a message." : "No current session is available to message."}</p>
