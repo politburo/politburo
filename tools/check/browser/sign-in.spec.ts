@@ -64,7 +64,7 @@ for (const enabled of [true, false]) {
       for (const tab of tabs) {
         await tab.getByRole("button", { name: "Continue" }).click();
         if ((tab.viewportSize()?.width ?? 0) <= 760) await tab.locator("#menu").click();
-        await tab.getByText("Help", { exact: true }).click();
+        await tab.getByLabel("Help", { exact: true }).click();
         await expect(tab.getByText("Signed in as browser-test")).toBeVisible();
       }
     });
@@ -119,7 +119,7 @@ for (const enabled of [true, false]) {
       expect(submitted.headers().referer === `${origin}/`).toBe(true);
       await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
       if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
-      await page.getByText("Help", { exact: true }).click();
+      await page.getByLabel("Help", { exact: true }).click();
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
       if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator(".frame-brand a").click();
       await page.getByText("Filters", { exact: true }).click();
@@ -136,7 +136,7 @@ for (const enabled of [true, false]) {
       await page.getByRole("button", { name: "Continue" }).click();
       await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
       if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
-      await page.getByText("Help", { exact: true }).click();
+      await page.getByLabel("Help", { exact: true }).click();
       await expect(page.getByText(`Signed in as ${viewer.person}`)).toBeVisible();
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       expect((await page.content()).includes("browser-scope")).toBe(false);

@@ -127,6 +127,7 @@ export function encodeJourney(
     | "send"
     | "landing"
     | "journey"
+    | "frame"
     | "passkeys"
     | "entry"
     | "reply",

@@ -10,7 +10,7 @@ type FrameProps = {
   readonly detail?: boolean;
   readonly unread?: number | undefined;
   readonly partial?: boolean;
-  readonly freshness: string;
+  readonly updated: string;
   readonly help?: Child;
   readonly tools?: Child;
   readonly children: Child;
@@ -27,6 +27,19 @@ export function Sidebar(m: FrameProps): JSX.Element {
         </a>
       </div>
       <a class="frame-inbox" href={m.inbox} aria-current={m.active ? "page" : undefined}>
+        <svg
+          class="frame-tray"
+          aria-hidden="true"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linejoin="round"
+        >
+          <path d="M3 13 6 5h12l3 8v6H3zM3 13h5l2 3h4l2-3h5" />
+        </svg>
         Inbox
         {m.active && (
           <span
@@ -46,11 +59,15 @@ export function Sidebar(m: FrameProps): JSX.Element {
           <span aria-hidden="true">{Array.from(m.person)[0]}</span>
           <div>
             {m.person}
-            <small data-freshness="">{m.freshness}</small>
+            <small data-freshness="" data-updated={m.updated}>
+              Updated {m.updated.slice(11, 16)} UTC
+            </small>
           </div>
         </div>
         <details class="mail-help">
-          <summary>Help</summary>
+          <summary aria-label="Help">
+            <span aria-hidden="true">?</span>
+          </summary>
           <p>Signed in as {m.person}</p>
           <p>
             <a href="/passkeys">Manage passkeys</a>

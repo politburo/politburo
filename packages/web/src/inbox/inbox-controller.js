@@ -39,7 +39,6 @@ class InboxController extends Controller {
     const now = new Date();
     const yesterday = new Date(now);
     yesterday.setDate(now.getDate() - 1);
-    const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     const date = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
     const full = new Intl.DateTimeFormat(undefined, {
       year: "numeric",
@@ -57,7 +56,7 @@ class InboxController extends Controller {
         node.dataset.full === "yes"
           ? full.format(stamp)
           : day === now.toDateString()
-            ? clock.format(stamp)
+            ? localClock.format(stamp)
             : day === yesterday.toDateString()
               ? "Yesterday"
               : date.format(stamp);

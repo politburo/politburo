@@ -26,7 +26,7 @@ for (const enabled of [true, false]) {
       expect(submitted.headers().origin === web).toBe(true);
       await expect.poll(() => page.url() === `${web}/workspaces`).toBe(true);
       if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
-      await page.getByText("Help", { exact: true }).click();
+      await page.getByLabel("Help", { exact: true }).click();
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
       expect((await context.cookies(api)).length).toBe(0);
       expect((await context.cookies(web)).length).toBeGreaterThan(0);

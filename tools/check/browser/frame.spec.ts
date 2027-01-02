@@ -71,3 +71,34 @@ test("browser Back focuses the visible menu opener", async ({ page }) => {
     await expect(opener).toBeFocused();
   }
 });
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe(`Sidebar with script ${javaScriptEnabled}`, () => {
+    test.use({ javaScriptEnabled, timezoneId: "America/Los_Angeles" });
+    test("the clock, Inbox, Help and Close work on each page", async ({ page }) => {
+      for (const path of ["inbox/filled", "teams?position=proofreader"]) {
+        await page.goto(`/gallery/${path}`);
+        await page.getByRole("link", { name: "Menu", exact: true }).click();
+        const updated = page.locator("[data-updated]");
+        const at = await updated.getAttribute("data-updated");
+        if (!at) throw new Error("Missing view time");
+        const clock = new Date(at).toLocaleTimeString("en-GB", {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: javaScriptEnabled ? "America/Los_Angeles" : "UTC",
+        });
+        await expect(updated).toHaveText(`Updated ${clock}${javaScriptEnabled ? "" : " UTC"}`);
+        await expect(page.locator(".frame-inbox svg")).toBeVisible();
+        const help = page.getByLabel("Help", { exact: true });
+        await expect(help).toHaveAccessibleName("Help");
+        for (const control of [help, page.getByRole("link", { name: "Close menu" })]) {
+          const box = await control.boundingBox();
+          expect(box?.width).toBeGreaterThanOrEqual(44);
+          expect(box?.height).toBeGreaterThanOrEqual(44);
+        }
+        await help.press("Enter");
+        await expect(page.getByRole("link", { name: "Manage passkeys" })).toBeVisible();
+      }
+    });
+  });
+}

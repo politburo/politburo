@@ -72,6 +72,11 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
         if (width === 390) {
           await page.getByRole("link", { name: "Menu", exact: true }).click();
           await still("menu");
+          const help = page.getByLabel("Help", { exact: true });
+          await help.click();
+          await expect(page.getByRole("link", { name: "Manage passkeys" })).toBeVisible();
+          await still("help");
+          await help.click();
         }
 
         await page.getByRole("link", { name: "shop", exact: true }).click();
@@ -98,8 +103,8 @@ test("signed-in frame in both themes at each width", async ({ browser, baseURL, 
       if (record) {
         if (!video) throw new Error("No journey");
         await video.saveAs(info.outputPath("frame.webm"));
-        encodeJourney(info.outputPath("frame.webm"), staging, "journey");
-        files.push("journey.webm", "journey.gif");
+        encodeJourney(info.outputPath("frame.webm"), staging, "frame");
+        files.push("frame.webm", "frame.gif");
       }
     }
   }

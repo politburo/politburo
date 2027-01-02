@@ -26,9 +26,10 @@ const samples: Record<string, SignIn> = {
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
+  const clock = new Date("2027-01-02T12:00:00Z");
   app.get("/gallery/frame", (context) =>
     context.html(
-      `<!doctype html>${<FrameGallery assets={host.assetPaths} model={presentInbox(sampleInbox("selected"), new Date("2027-01-01T12:00:00Z"))} />}`,
+      `<!doctype html>${<FrameGallery assets={{ ...host.assetPaths, turbo: host.assetPaths.inbox ?? host.assetPaths.turbo }} model={presentInbox(sampleInbox("selected"), clock)} />}`,
     ),
   );
   app.get("/gallery/teams", (context) => {
@@ -106,7 +107,7 @@ export function galleryApp(host: WebHost): Hono {
     app.get(`/gallery/sample/${name}`, () => signInPage(state, host.assetPaths));
   }
   for (const state of inboxSamples) {
-    app.get(`/gallery/inbox/${state}`, () => inboxPage(sampleInbox(state), host.assetPaths));
+    app.get(`/gallery/inbox/${state}`, () => inboxPage(sampleInbox(state), host.assetPaths, clock));
   }
   return app;
 }

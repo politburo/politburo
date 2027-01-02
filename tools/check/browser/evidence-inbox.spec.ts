@@ -170,7 +170,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
           if (state === "reader") {
             if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
-            await page.getByText("Help", { exact: true }).click();
+            await page.getByLabel("Help", { exact: true }).click();
             await expect(page.locator(".mail-help")).not.toContainText("Older workspaces");
           }
           await capture(state);
@@ -185,7 +185,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           }
           if (state === "empty") {
             if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
-            await page.getByText("Help", { exact: true }).click();
+            await page.getByLabel("Help", { exact: true }).click();
             await expect(page.locator(".mail-help")).toContainText("Older workspaces");
             await capture("help");
           }

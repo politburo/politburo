@@ -303,7 +303,7 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       data-turbo="false"
       data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
     >
-      <Sidebar inbox={m.inbox} person={m.person} freshness={`Updated ${m.at}`} home={!m.selected && !m.thread}>
+      <Sidebar inbox={m.inbox} person={m.person} updated={m.at} home={!m.selected && !m.thread}>
         <nav aria-label="Teams" tabindex={-1}>
           <header class="tree-heading">
             <h1>Teams · {m.workspace}</h1>

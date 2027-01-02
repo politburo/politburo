@@ -15,6 +15,7 @@ type Row = {
 };
 export type InboxProps = {
   readonly person: string;
+  readonly updated: string;
   readonly coverage: string;
   readonly unread?: number;
   readonly owner: boolean;
@@ -82,7 +83,7 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
           person={m.person}
           unread={m.unread}
           partial={m.warning}
-          freshness="As loaded"
+          updated={m.updated}
           help={
             <>
               <p>Opening a New message records receipt. Marking it done is a separate action.</p>
