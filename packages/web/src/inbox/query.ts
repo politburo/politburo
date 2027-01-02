@@ -2,12 +2,18 @@ import {
   type ConversationCursor,
   instant,
   type PersonalCursor,
+  type PersonalInboxRead,
   type TopologyName,
   topologyName,
 } from "@politburo/core";
 import type { Boundaries } from "./combined.ts";
 
-export type Scope = { readonly workspace?: string; readonly topology?: TopologyName; readonly before: Boundaries };
+// Only private reads select a segment. Browser links still address the full inbox.
+export type Scope = Pick<PersonalInboxRead, "segment"> & {
+  readonly workspace?: string;
+  readonly topology?: TopologyName;
+  readonly before: Boundaries;
+};
 export function readScope(params: URLSearchParams): Scope | undefined {
   const workspace = params.get("workspace");
   const topology = params.get("topology");

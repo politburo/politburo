@@ -213,3 +213,15 @@ it("never signs more than fifty unseen keys after losing the displayed block", a
   expect(replacePage(resumed, name(1), undefined, context.scope).gap).toBe(true);
   expect((await sealPage(context, { ...first, shown: 0 })) === undefined).toBe(true);
 });
+
+it("binds a live snapshot to the segment even without a starting cursor", async () => {
+  const { context } = fixture(1);
+  const scope = { before: new Map() };
+  const state = collectPage(scope, new Map([[name(0), { unread: 1, entries: [], more: false }]]), true);
+  const open = { ...context, scope: { ...scope, segment: "open" as const } };
+  const value = await sealPage(open, state);
+  if (!value) throw new Error("Missing snapshot");
+  expect(await openPage(open, value)).toBeDefined();
+  expect(await openPage({ ...context, scope }, value)).toBeUndefined();
+  expect(await openPage({ ...context, scope: { ...scope, segment: "done" } }, value)).toBeUndefined();
+});

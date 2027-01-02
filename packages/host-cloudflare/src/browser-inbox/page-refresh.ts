@@ -156,6 +156,7 @@ export async function updatePage(
       directory.workspaces.getByName(name).inboxFor({
         caller: { kind: "person", id: session.person },
         ...detail,
+        ...(scope.segment ? { segment: scope.segment } : {}),
         ...(scope.topology ? { topology: scope.topology } : {}),
         ...(before ? { before } : {}),
       }),

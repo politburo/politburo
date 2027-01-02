@@ -1295,6 +1295,8 @@ function parseReturnRow(row: StorageRow): ReturnEntry {
   };
 }
 
+export type PersonalSegment = "open" | "done";
+
 /** A person's incoming mail and notices of their own sends coming back, newest first. */
 export type PersonalRow = {
   readonly topology: TopologyName;
@@ -1337,6 +1339,7 @@ export async function personalRows(
   read: {
     readonly person: string;
     readonly topology?: TopologyName;
+    readonly segment?: PersonalSegment;
     readonly before?: { readonly at: Instant; readonly sequence: number };
     readonly limit: number;
   },
@@ -1350,16 +1353,22 @@ export async function personalRows(
   );
   const unread = z.object({ unread: z.int().nonnegative() }).parse(count).unread;
   const params = [...scope, ...(read.before === undefined ? [] : [read.before.sequence]), read.limit];
+  // Match the partial inbox_open index literally. The count above spans both segments.
+  const state =
+    read.segment === "open" ? " AND i.state <> 'done'" : read.segment === "done" ? " AND i.state = 'done'" : "";
   const entries = await tx.query(
-    `${incomingMail}${filter}${read.before === undefined ? "" : " AND i.sequence < ?"}
+    `${incomingMail}${state}${filter}${read.before === undefined ? "" : " AND i.sequence < ?"}
  ORDER BY i.sequence DESC LIMIT ?`,
     params,
   );
-  const returns = await tx.query(
-    `${returnedMail}${filter}${read.before === undefined ? "" : " AND r.sequence < ?"}
+  const returns =
+    read.segment === "done"
+      ? []
+      : await tx.query(
+          `${returnedMail}${filter}${read.before === undefined ? "" : " AND r.sequence < ?"}
  ORDER BY r.sequence DESC LIMIT ?`,
-    params,
-  );
+          params,
+        );
   const rows = [
     ...entries.map((row) => incomingRow(row, read.person)),
     ...returns.map((row) => returnedRow(row, read.person)),

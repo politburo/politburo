@@ -109,9 +109,10 @@ export class Inbox {
       : answers.size
         ? { kind: "subtotal", unread }
         : { kind: "unavailable" };
-    const { workspace, topology } = scope;
+    const { workspace, topology, segment } = scope;
     const retry = {
       before,
+      ...(segment ? { segment } : {}),
       ...(topology ? { topology } : {}),
       ...(workspace && (answers.has(workspace) || missing.includes(workspace)) ? { workspace } : {}),
     };
@@ -124,7 +125,10 @@ export class Inbox {
 function matches(answer: Contribution, name: string, scope: Scope): boolean {
   if (answer.selection && answer.selection.entry.workspace !== name) return false;
   return answer.entries.every(
-    (row) => row.workspace === name && (scope.topology === undefined || row.topology === scope.topology),
+    (row) =>
+      row.workspace === name &&
+      (scope.topology === undefined || row.topology === scope.topology) &&
+      (scope.segment === undefined || (scope.segment === "done") === (row.state === "done")),
   );
 }
 

@@ -232,6 +232,7 @@ async function render(
           ...(selectedName === name && delivery.ok
             ? { delivery: delivery.value, ...(everything ? { everything: true } : {}), ...(history ? { history } : {}) }
             : {}),
+          ...(scope.segment ? { segment: scope.segment } : {}),
           ...(scope.topology ? { topology: scope.topology } : {}),
           ...(before ? { before } : {}),
         });
