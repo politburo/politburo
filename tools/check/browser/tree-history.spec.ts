@@ -51,7 +51,7 @@ for (const enabled of [true, false]) {
       await expect(messages).toHaveText(["First copy", "Replacement copy", "Answer to lead"]);
       if (enabled) await expect(page.locator(`#position-${position}`)).toBeFocused();
       await page.setViewportSize({ width: 320, height: 640 });
-      await expect(pane).toContainText(position);
+      await expect(pane.getByRole("link", { name: "Position details" })).toHaveAttribute("href", new RegExp(position));
       await expect(pane.locator("article strong").filter({ hasText: "New" })).toHaveCount(2);
       await fits();
       await page.getByRole("link", { name: "Back to teams" }).click();
@@ -74,6 +74,16 @@ for (const enabled of [true, false]) {
       await expect(messages).toHaveCount(50);
       await expect(messages.first()).toHaveText("Note-1 proof");
       await fits();
+      const newest = messages.last();
+      if (enabled) {
+        await expect(newest).toBeInViewport();
+        await expect(pane.locator("article time").first()).not.toContainText("UTC");
+        await expect(pane.locator(".incoming .mail-avatar:visible")).toHaveCount(1);
+      } else {
+        await pane.getByRole("link", { name: "Jump to newest message" }).click();
+        await expect(newest).toBeInViewport();
+        await expect(pane.locator("article time").first()).toContainText("UTC");
+      }
       const older = pane.getByText("Older", { exact: true });
       const href = await older.getAttribute("href");
       const bounds = new URL(href ?? "", origin).searchParams.get("history")?.split(":");

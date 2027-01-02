@@ -36,31 +36,7 @@ class InboxController extends Controller {
   }
 
   times() {
-    const now = new Date();
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    const date = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
-    const full = new Intl.DateTimeFormat(undefined, {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      timeZoneName: "short",
-    });
-    for (const node of this.element.querySelectorAll("time[datetime]")) {
-      const stamp = new Date(node.dateTime);
-      const day = stamp.toDateString();
-      node.textContent =
-        node.dataset.full === "yes"
-          ? full.format(stamp)
-          : day === now.toDateString()
-            ? localClock.format(stamp)
-            : day === yesterday.toDateString()
-              ? "Yesterday"
-              : date.format(stamp);
-    }
+    showMailTimes(this.element);
   }
 
   focusRow() {

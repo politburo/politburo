@@ -33,14 +33,16 @@ function Action({
   choice,
   label,
   context,
+  receipt,
 }: {
   readonly path: string;
   readonly choice: Choice;
   readonly label: string;
   readonly context?: string;
+  readonly receipt?: boolean;
 }): JSX.Element {
   return (
-    <form method="post" action={path}>
+    <form method="post" action={path} data-receipt={receipt ? "" : undefined}>
       <input type="hidden" name="command" value={choice.command} />
       <input type="hidden" name="csrf" value={choice.csrf.reveal()} />
       <button type="submit" aria-label={context ? `${label} · ${context}` : label}>
@@ -50,27 +52,59 @@ function Action({
   );
 }
 
-function Copy({
+export function ThreadFace({
+  name,
+  colour,
+  present,
+}: {
+  readonly name: string;
+  readonly colour?: number | undefined;
+  readonly present?: boolean | undefined;
+}): JSX.Element {
+  return (
+    <span class="mail-avatar thread-face" data-role-colour={colour || undefined} aria-hidden="true">
+      {Array.from(name)[0]?.toUpperCase()}
+      {present !== undefined && <span class="thread-dot" data-present={present ? "yes" : "no"} />}
+    </span>
+  );
+}
+
+export function Exchange({
   item,
-  path,
-  position,
+  previous,
+  path = "",
+  position = "",
 }: {
   readonly item: ThreadItem;
-  readonly path: string;
-  readonly position: string;
+  readonly previous?: MailProps | undefined;
+  readonly path?: string;
+  readonly position?: string;
 }): JSX.Element {
-  const context = `${position} · ${item.mail.from}`;
-  const done = item.done && <Action path={path} choice={item.done} label="Done with this message" context={context} />;
+  const { mail } = item;
+  const day = mail.time.slice(0, 10);
+  const starts = day !== previous?.time.slice(0, 10);
+  const same = mail.author && mail.author === previous?.author;
+  const context = `${position} · ${mail.from}`;
+  const done =
+    !item.current && item.done ? (
+      <Action path={path} choice={item.done} label="Done with this message" context={context} />
+    ) : undefined;
   const retry = item.retry && <Action path={path} choice={item.retry} label="Try again" context={context} />;
   return (
-    <div class="thread-item" id={item.current ? "selected-copy" : undefined}>
-      <Message mail={item.mail} thread={{ current: item.current, done, retry }} />
+    <div class="thread-item" id={item.current ? "selected-copy" : undefined} data-same={same ? "yes" : undefined}>
+      {day && (
+        <div class="thread-day" hidden={!starts} data-instant={mail.time}>
+          {day} UTC
+        </div>
+      )}
+      <Message mail={mail} thread={{ current: item.current, done, retry }} />
     </div>
   );
 }
 
 export function Thread({ model: m, back }: { readonly model: ThreadProps; readonly back: string }): JSX.Element {
-  const role = (m.pinned ?? m.entries.find((item) => item.current))?.mail.currentSenderRole;
+  const chosen = m.pinned ?? m.entries.find((item) => item.current);
+  const role = chosen?.mail.currentSenderRole;
   return (
     <div class="thread">
       <header class="thread-bar">
@@ -78,6 +112,7 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
         <a class="mail-back" href={back} aria-label="Back to inbox">
           Back
         </a>
+        <ThreadFace name={m.title} colour={role && (role.index % 8) + 1} />
         <div>
           <h1 id="thread-title">{m.title}</h1>
           <div class="thread-scope">
@@ -85,7 +120,15 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
             {m.closed && " · Closed"}
           </div>
         </div>
-        {m.receive && <Action path={m.action} choice={m.receive} label="Mark new messages received" />}
+        {chosen?.done && (
+          <Action
+            path={m.action}
+            choice={chosen.done}
+            label="Mark done"
+            context={`Chosen message · ${chosen.mail.from}`}
+          />
+        )}
+        {m.receive && <Action receipt path={m.action} choice={m.receive} label="Mark new messages received" />}
       </header>
       {m.wider && (
         <a class="thread-page" href={m.wider.href}>
@@ -102,7 +145,7 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
       {m.retries.map(({ delivery, choice }) => (
         <Action key={delivery} path={m.action} choice={choice} label={`Try again for delivery ${delivery}`} />
       ))}
-      {m.pinned && <Copy item={m.pinned} path={m.action} position="Chosen message outside this page" />}
+      {m.pinned && <Exchange item={m.pinned} path={m.action} position="Chosen message outside this page" />}
       {m.older && (
         <a class="thread-page" href={m.older}>
           Older messages
@@ -110,7 +153,8 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
       )}
       {!m.entries.length && <p>{m.latest ? "No older messages on this page." : "No other messages on this page."}</p>}
       {m.entries.map((item, i) => (
-        <Copy
+        <Exchange
+          previous={m.entries[i - 1]?.mail}
           key={item.mail.id}
           item={item}
           path={m.action}

@@ -138,7 +138,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
             ["thread", /Open and receive/],
             ["thread-retry", /Mark new/],
             ["thread-marked", /Try again/],
-            ["thread-done", /Done with this message · Chosen/],
+            ["thread-done", /Mark done · Chosen/],
           ] as const) {
             const action = page.getByRole("button", { name: button });
             await action.focus();
@@ -157,7 +157,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await expect(page.locator(".thread-item").filter({ hasText: "The print run starts at noon." })).toContainText(
             "New",
           );
-          await expect(page.locator(".thread-item").last().locator("header")).toHaveText("print/press → you");
+          await expect(page.locator(".thread-item").last().locator("header span")).toHaveText("print/press → you");
           await expect(page.locator(".thread-item").last().locator(".mail-avatar")).toHaveText("P");
           await expect(page.locator("#selected-copy strong")).toHaveText("Done with message");
           await capture("thread-wide");
@@ -197,7 +197,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await expect(page.locator(".thread details li")).toContainText("app/dispatch · generation 1");
           await expect(page.locator(".thread details")).toContainText("Not collected");
           await expect(page.locator(".thread strong")).toHaveText("Returned · not collected");
-          await expect(page.locator(".thread .mail-avatar")).toHaveCount(0);
+          await expect(page.locator(".thread article .mail-avatar")).toHaveCount(0);
           await capture("outcomes");
         } else {
           await page.goto("/thread");

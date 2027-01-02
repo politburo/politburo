@@ -364,7 +364,7 @@ for (const scenario of ["reply", "notice", "background"]) {
           parentProof: "",
           form: { page: "example", revision: 1, csrf: "" },
           rows: [{ workspace: "shop", delivery: "one" }],
-          fragment: html,
+          fragment: html.replaceAll("<form ", '<form data-fresh="" '),
           unread: 1,
         },
       });
@@ -381,6 +381,11 @@ for (const scenario of ["reply", "notice", "background"]) {
     }
     await expect(page.locator("#status")).toHaveText("Live");
     if (scenario === "notice") {
+      // The exact receipt set must survive. The chosen Done action must come from the fresh page.
+      await expect(page.locator(".thread-bar form[data-receipt]:not([data-fresh])")).toHaveCount(1);
+      await expect(page.locator(".thread-bar form[data-fresh]").getByRole("button", { name: /Mark done/ })).toHaveCount(
+        1,
+      );
       await expect(page.locator('.thread > p[role="status"]')).toHaveCount(1, { timeout: 1000 });
       return;
     }

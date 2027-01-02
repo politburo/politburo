@@ -36,7 +36,7 @@ export function bundledAssetsModule(): string {
   const turbo = packageFile("@hotwired/turbo", "dist/turbo.es2017-esm.js");
   const stimulus = packageFile("@hotwired/stimulus", "dist/stimulus.js");
   function controllers(...files: string[]) {
-    return ["design-system/frame.js", "design-system/reply-controller.js", ...files]
+    return ["design-system/frame.js", "design-system/conversation.js", "design-system/reply-controller.js", ...files]
       .map((file) => readFileSync(join(PACKAGE, "../web/src", file), "utf8"))
       .join("\n")
       .replace("./stimulus.js", `/assets/stimulus-${hash(stimulus.body)}.js`);
@@ -103,10 +103,11 @@ function stylesheet(): string {
   const shared = readFileSync(require.resolve("@politburo/web/stylesheet.css"), "utf8");
   const frame = readFileSync(join(PACKAGE, "../web/src/design-system/frame.css"), "utf8");
   const inbox = readFileSync(join(PACKAGE, "../web/src/design-system/inbox.css"), "utf8");
+  const conversation = readFileSync(join(PACKAGE, "../web/src/design-system/conversation.css"), "utf8");
   const reply = readFileSync(join(PACKAGE, "../web/src/design-system/reply.css"), "utf8");
   const passkeys = readFileSync(join(PACKAGE, "../web/src/design-system/passkeys.css"), "utf8");
   const tree = readFileSync(join(PACKAGE, "../web/src/design-system/workspace-tree.css"), "utf8");
-  return `${shared}\n${inbox}\n${reply}\n${passkeys}\n${tree}\n${frame}`;
+  return `${shared}\n${inbox}\n${reply}\n${passkeys}\n${tree}\n${frame}\n${conversation}`;
 }
 
 function turboLicence(turbo: PackageFile): string {

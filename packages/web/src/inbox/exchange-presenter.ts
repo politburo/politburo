@@ -49,6 +49,7 @@ function outcome(copy: Sent["deliveries"][number]): string {
 
 export function presentExchange(entry: BrowserEntry, where: string, today: string, selected?: MailProps): MailProps {
   const common = {
+    author: entry.direction === "outgoing" ? "self" : JSON.stringify([entry.topology, entry.sender]),
     id: `thread-${entry.sequence}`,
     where,
     text: entry.body,

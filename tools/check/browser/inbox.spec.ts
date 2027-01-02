@@ -323,8 +323,8 @@ for (const enabled of [true, false]) {
         expect(posts).toBe(sentPosts);
       }
       await page
-        .locator("#selected-copy")
-        .getByRole("button", { name: /Done with this message/ })
+        .locator(".thread-bar")
+        .getByRole("button", { name: /Mark done/ })
         .click();
       await expect(page.locator("#selected-copy")).toContainText("Done with message");
       // Done loads a new document. This scripted loss case depends on the
@@ -374,8 +374,12 @@ for (const enabled of [true, false]) {
       const thread = page.locator(".thread");
       await expect(thread.locator(".thread-item")).toHaveCount(3);
       expect((await page.locator("body").allInnerTexts()).some((text) => text.includes(position))).toBe(false);
-      await expect(thread.locator("article header")).toHaveText(["app/lead → you", "app/lead → you", "You → app/lead"]);
-      await expect(thread.locator(".mail-avatar")).toHaveText(["L", "L"]);
+      await expect(thread.locator("article header span")).toHaveText([
+        "app/lead → you",
+        "app/lead → you",
+        "You → app/lead",
+      ]);
+      await expect(thread.locator("article .mail-avatar")).toHaveText(["L", "L"]);
       await expect(thread.locator("details").first()).toContainText("Session generation 1");
     });
     test("the recorded position spans generations and widening keeps other mail New", async ({ page }) => {
@@ -434,7 +438,7 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("article", { name: /Chosen message/ })).toBeFocused();
       const detail = page.locator(".mail-detail");
       await expect(detail.locator(".thread-item")).toHaveCount(3);
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
+      await expect(detail.getByRole("button", { name: /Mark done|Done with this message/ })).toHaveCount(1);
       const other = await context.newPage();
       await other.goto(list);
       await other
@@ -450,13 +454,13 @@ for (const enabled of [true, false]) {
       await expect(detail.locator(".thread-scope")).toContainText("Closed");
       await expect(detail.locator(".thread-item").last()).toContainText("Later copy");
       await expect(detail.locator(".thread-item").last()).toContainText("New");
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
+      await expect(detail.getByRole("button", { name: /Mark done|Done with this message/ })).toHaveCount(1);
       await expect(detail.locator("details button")).toHaveCount(2);
       await detail.locator("summary").first().click();
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(2);
+      await expect(detail.getByRole("button", { name: /Mark done|Done with this message/ })).toHaveCount(2);
       await detail
-        .locator("#selected-copy")
-        .getByRole("button", { name: /Done with this message/ })
+        .locator(".thread-bar")
+        .getByRole("button", { name: /Mark done/ })
         .click();
       await expect(detail.getByRole("status")).toContainText("Marked done");
       await expect(detail.locator("#selected-copy strong")).toHaveText("Done with message");

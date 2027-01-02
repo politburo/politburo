@@ -4,6 +4,7 @@ import { ExternalLink } from "./external-link.tsx";
 import { Body } from "./text.tsx";
 
 export type MailProps = {
+  readonly author?: string;
   readonly id: string;
   readonly from: string;
   readonly sender: string;
@@ -94,10 +95,11 @@ export function Message({
       tabindex={thread?.current ? -1 : undefined}
       autofocus={thread?.current}
     >
-      <header>
-        {mail.from}
+      <header data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}>
+        <span>{mail.from}</span>
         {mail.directive && " · Directive"}
         {mail.closed && " · Closed"}
+        {thread && !outgoing && <Time mail={mail} />}
       </header>
       <div class="mail-content">
         {!(thread && outgoing) && <Avatar mail={mail} />}
@@ -111,7 +113,13 @@ export function Message({
         </div>
       </div>
       <footer>
-        <strong>{mail.status}</strong> · <Time mail={mail} />
+        <strong>{mail.status}</strong>
+        {(!thread || outgoing) && (
+          <>
+            {" "}
+            · <Time mail={mail} />
+          </>
+        )}
         {mail.reason && <p>{visibleLine(mail.reason)}</p>}
         {mail.closed && (
           <p>
@@ -120,7 +128,13 @@ export function Message({
           </p>
         )}
         <details>
-          <summary>Details</summary>
+          {thread ? (
+            <summary aria-label={`Details · ${mail.from}`} title="Details">
+              <span aria-hidden="true">•••</span>
+            </summary>
+          ) : (
+            <summary>Details</summary>
+          )}
           <div class="mail-facts">
             <div>{mail.where}</div>
             {mail.others !== undefined && mail.others > 0 && <div>Other recipients: {mail.others}</div>}
@@ -138,7 +152,6 @@ export function Message({
             {thread && !thread.current && thread.done}
           </div>
         </details>
-        {thread?.current && thread.done}
         {thread?.retry}
       </footer>
     </article>

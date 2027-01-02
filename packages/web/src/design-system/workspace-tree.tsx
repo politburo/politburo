@@ -2,7 +2,8 @@ import { standingInvitePattern } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import { Menu, Sidebar } from "./frame.tsx";
 
-import { type MailProps, Message } from "./mail.tsx";
+import { Exchange, ThreadFace } from "./conversation.tsx";
+import type { MailProps } from "./mail.tsx";
 
 import { Reply, type ReplyView } from "./reply.tsx";
 
@@ -313,28 +314,52 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
 function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): JSX.Element {
   return (
     <div class="tree-history mail-detail">
-      <header class="tree-title">
-        <h2>With me · {t.title}</h2>
+      <header class="thread-bar">
+        <ThreadFace name={row?.name ?? t.title} colour={row?.colour} present={row && row.presence === "Present"} />
+        <div>
+          <h2>
+            {row ? (
+              <>
+                <span>{row.parent} / </span>
+                {row.name}
+              </>
+            ) : (
+              t.title
+            )}
+          </h2>
+          {row && (
+            <div class="thread-scope">
+              {row.retired ? (
+                row.state
+              ) : (
+                <>
+                  {row.listening} · {row.presence}
+                  {row.heard.endsWith(" UTC") && ` · Last heard ${row.heard}`}
+                </>
+              )}
+            </div>
+          )}
+        </div>
         {row && (
-          <a class="tree-thread" href={row.href}>
-            <span aria-hidden="true">ⓘ </span>Position details
+          <a class="tree-thread thread-info" href={row.href} aria-label="Position details" title="Position details">
+            ⓘ
           </a>
         )}
+        {t.toggle && (
+          <p>
+            {t.toggle.included ? "Including subteams" : "This team only"} ·{" "}
+            <a class="tree-thread" href={t.toggle.href}>
+              {t.toggle.included ? "Exclude subteams" : "Include subteams"}
+            </a>
+          </p>
+        )}
       </header>
-      {row && (
-        <p>
-          {row.state} · Position ID {row.id}
-        </p>
-      )}
-      {t.toggle && (
-        <p>
-          {t.toggle.included ? "Including subteams" : "This team only"} ·{" "}
-          <a class="tree-thread" href={t.toggle.href}>
-            {t.toggle.included ? "Exclude subteams" : "Include subteams"}
-          </a>
-        </p>
-      )}
       <div class="thread">
+        {t.messages.length > 0 && (
+          <a href="#newest-copy" class="thread-jump">
+            Jump to newest message
+          </a>
+        )}
         {t.latest && (
           <a class="tree-thread" href={t.latest}>
             Latest
@@ -346,9 +371,10 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
             Older
           </a>
         )}
-        {t.messages.map((mail) => (
-          <Message key={mail.id} mail={mail} thread={{ current: false, done: undefined, retry: undefined }} />
+        {t.messages.map((mail, i) => (
+          <Exchange key={mail.id} previous={t.messages[i - 1]} item={{ mail, current: false }} />
         ))}
+        <div id="newest-copy" />
       </div>
       {t.send && row && <Composer send={t.send} row={row} />}
     </div>
