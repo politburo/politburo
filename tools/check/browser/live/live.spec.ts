@@ -22,6 +22,12 @@ async function setup(page: Page, names = ["a"], shared = false) {
     wrongParent: boolean;
     denied: boolean;
     gap: boolean;
+    continuity?: string | null;
+    complete?: boolean;
+
+    refresh?: boolean;
+    failure?: number;
+    bad?: string;
     onSubscription?: (() => void) | undefined;
     wait?: Promise<void> | undefined;
   } = {
@@ -53,12 +59,15 @@ async function setup(page: Page, names = ["a"], shared = false) {
     if (url.searchParams.get("live") === "open") {
       state.opens++;
       if (state.signOut) return route.fulfill({ status: 401 });
+      if (state.failure === 503) return route.fulfill({ status: 503 });
       const sockets = state.names.map((workspace) => ({ workspace, address: `/${shared ? "shared" : workspace}` }));
       return route.fulfill({
         json: {
           form: { page: String(state.opens), csrf: "initial", revision: 0 },
           refresh: "/workspaces?live=refresh",
           sockets,
+          continuity: state.continuity === undefined ? "same" : state.continuity,
+          coverage: state.complete === false ? (sockets.length ? "subtotal" : "unavailable") : "known",
         },
       });
     }
@@ -74,17 +83,23 @@ async function setup(page: Page, names = ["a"], shared = false) {
       const wait = state.wait;
       state.wait = undefined;
       if (wait !== undefined) await wait;
+      if (state.failure) return route.fulfill({ status: state.failure });
       if (state.signOut) return route.fulfill({ status: 401 });
       return route.fulfill({
         json: {
-          parent,
-          workspace,
+          parent: state.bad === "parent" ? parent + 1 : parent,
+          workspace: state.bad === "workspace" ? "other" : workspace,
+          refresh: state.refresh,
           removed: state.denied,
           rows,
           entries,
           warning: state.gap,
           parentProof: state.wrongParent ? "stale" : form.get("csrf"),
-          form: { page: form.get("page"), revision: parent + 1, csrf: `next${parent + 1}` },
+          form: {
+            page: state.bad === "page" ? "other" : form.get("page"),
+            revision: parent + (state.bad === "next" ? 2 : 1),
+            csrf: `next${parent + 1}`,
+          },
         },
       });
     }
@@ -255,4 +270,220 @@ test("a dropped connection backs off and Retry cancels the pending reconnect", a
   await expect.poll(() => s.opens).toBe(3);
   await page.clock.fastForward(5000);
   expect(s.opens).toBe(3);
+});
+
+async function visible(page: Page, value: boolean) {
+  await page.evaluate((hidden) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, !value);
+}
+
+async function reading(page: Page) {
+  const s = await setup(page);
+  s.mail.set(
+    "a",
+    Array.from({ length: 10 }, (_, i) => `note ${10 - i}`),
+  );
+  await start(page);
+  await page.getByText("note 3", { exact: true }).click();
+  await page.locator("#list").evaluate((el) => {
+    el.scrollTop = 45;
+  });
+  await page.getByLabel("Draft").fill("unsent");
+  return s;
+}
+
+for (const continuity of ["same", "same person new session", "other person", "changed filter", null]) {
+  test(`Back gates the draft and reading position on fresh authority (${continuity})`, async ({ page }) => {
+    const s = await reading(page);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    s.continuity = continuity;
+    const gate = Promise.withResolvers<void>();
+    s.wait = gate.promise;
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect.poll(() => s.posts.length).toBe(2);
+    const draft = page.getByLabel("Draft");
+    await expect(draft).toHaveValue("");
+    await expect(page.locator("#list button")).toHaveCount(0);
+    gate.resolve();
+    await expect(page.locator("#list button")).toHaveCount(10);
+    await expect(draft).toHaveValue(continuity === "same" ? "unsent" : "");
+    if (continuity === "same") {
+      await expect(draft).toBeFocused();
+      expect(await page.locator("#list").evaluate((el) => el.scrollTop)).toBe(45);
+    }
+  });
+}
+
+for (const mode of ["none", "partial", "refusal"]) {
+  test(`incomplete scope with ${mode} keeps only confirmed rows`, async ({ page }) => {
+    const s = await reading(page);
+    await visible(page, false);
+    s.complete = false;
+    s.names = mode === "none" ? [] : ["b"];
+    s.mail.set("b", ["confirmed"]);
+    if (mode === "refusal") {
+      s.names = ["a"];
+      s.denied = true;
+    }
+    await visible(page, true);
+    await expect(page.locator("#status")).toContainText("Coverage incomplete");
+    await expect(page.getByLabel("Draft")).toHaveValue("");
+    await expect(page.locator("#list button")).toHaveCount(mode === "refusal" ? 0 : s.names.length);
+    s.complete = true;
+    s.denied = false;
+    s.names = ["a"];
+    await page.getByText("Retry").click();
+    await expect(page.locator("#status")).toContainText("Current at");
+    await expect(page.getByLabel("Draft")).toHaveValue(mode === "refusal" ? "" : "unsent");
+  });
+}
+
+test("missing retained body offers one explicit fresh read", async ({ page }) => {
+  const s = await setup(page, ["a", "b"]);
+  await start(page);
+  s.refresh = true;
+  s.denied = true;
+  s.posts.length = 0;
+  s.frames.get("a")?.send("changed");
+  await expect(page.getByText("Retry")).toBeVisible();
+  await expect(page.locator("#status")).not.toContainText("Current at");
+  expect(s.posts).toEqual(["a"]);
+  expect(s.opens).toBe(1);
+  s.names = ["b"];
+  s.refresh = false;
+  s.denied = false;
+  await page.getByText("Retry").click();
+  await expect(page.locator("#status")).toContainText("Current at");
+  expect(s.opens).toBe(2);
+});
+
+test("a rejected form clears private state and allows a fresh page", async ({ page }) => {
+  const s = await reading(page);
+  s.failure = 403;
+  s.frames.get("a")?.send("changed");
+  await expect(page.locator("#list button")).toHaveCount(0);
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+  s.failure = 0;
+  await page.getByText("Retry").click({ timeout: 2000 });
+  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+  expect(s.opens).toBe(2);
+});
+
+for (const field of ["workspace", "page", "parent", "next"]) {
+  test(`rejects mismatched ${field} alone`, async ({ page }) => {
+    const s = await setup(page);
+    await start(page);
+    s.bad = field;
+    s.mail.set("a", ["wrong"]);
+    s.frames.get("a")?.send("changed");
+    await expect(page.getByText("Retry")).toBeVisible();
+    await expect(page.getByText("wrong")).toHaveCount(0);
+  });
+}
+
+test("only four pending upgrades and hidden cancels queued upgrades", async ({ page }) => {
+  const s = await setup(page, ["a", "b", "c", "d", "e", "f"]);
+  await page.addInitScript(() => {
+    const held = new Set<EventTarget>();
+    let total = 0;
+    class Held {
+      onopen?: () => void;
+      constructor() {
+        const entry = new EventTarget();
+        held.add(entry);
+        total++;
+        entry.addEventListener("open", () => this.onopen?.());
+        this.close = () => held.delete(entry);
+      }
+      close: () => void;
+    }
+    Object.defineProperty(window, "WebSocket", { value: Held });
+    document.addEventListener("inspect", () => {
+      document.title = `${total}/${held.size}`;
+    });
+    document.addEventListener("release", () => held.values().next().value?.dispatchEvent(new Event("open")));
+  });
+  await page.goto(origin);
+  const count = () =>
+    page.evaluate(() => {
+      document.dispatchEvent(new Event("inspect"));
+      return document.title;
+    });
+  await expect.poll(count).toBe("4/4");
+  await page.evaluate(() => document.dispatchEvent(new Event("release")));
+  await expect.poll(count).toBe("5/5");
+  await visible(page, false);
+  await expect.poll(count).toBe("5/0");
+  expect(s.opens).toBe(1);
+});
+
+test("jitter scales to a bounded cap and hides cancel retries", async ({ page }) => {
+  const s = await setup(page);
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  await page.addInitScript(() => {
+    Math.random = () => 0.5;
+  });
+  await start(page);
+  s.failure = 503;
+  await s.frames.get("a")?.close();
+  await expect(page.getByText("Retry")).toBeVisible();
+  for (const delay of [750, 1500, 3000, 6000, 12000, 22500, 22500]) {
+    const before = s.opens;
+    const response = page.waitForResponse((r) => r.status() === 503, { timeout: 2500 });
+    await page.clock.fastForward(delay - 1);
+    expect(s.opens).toBe(before);
+    await page.clock.fastForward(1);
+    await response;
+    await expect(page.getByText("Retry")).toBeVisible();
+  }
+  await visible(page, false);
+  const before = s.opens;
+  await page.clock.fastForward(60000);
+  expect(s.opens).toBe(before);
+});
+
+test("complete absence clears a selection even if access returns", async ({ page }) => {
+  const s = await reading(page);
+  await visible(page, false);
+  s.names = [];
+  await visible(page, true);
+  await expect(page.locator("#status")).toContainText("Current at");
+  await expect(page.locator("#list button")).toHaveCount(0);
+  await visible(page, false);
+  s.names = ["a"];
+  await visible(page, true);
+  await expect(page.locator("#list button")).toHaveCount(10);
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+});
+
+test("simultaneous drops spread reconnects across tabs and show the outage", async ({ browser }) => {
+  const tabs = await Promise.all(
+    [0.2, 0.8].map(async (sample) => {
+      const page = await browser.newPage();
+      const state = await setup(page);
+      await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+      await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+      await page.addInitScript((value) => {
+        Math.random = () => value;
+      }, sample);
+      await start(page);
+      return { page, state };
+    }),
+  );
+  try {
+    await Promise.all(tabs.map(({ state }) => state.frames.get("a")?.close()));
+    for (const { page } of tabs) await expect(page.locator("#status")).toContainText("Not live");
+    const counts = () => tabs.map(({ state }) => state.opens);
+    await Promise.all(tabs.map(({ page }) => page.clock.fastForward(700)));
+    await expect.poll(counts).toEqual([2, 1]);
+    await Promise.all(tabs.map(({ page }) => page.clock.fastForward(300)));
+    await expect.poll(counts).toEqual([2, 2]);
+    for (const { page } of tabs) await expect(page.locator("#status")).toContainText("Current at");
+  } finally {
+    await Promise.all(tabs.map(({ page }) => page.close()));
+  }
 });

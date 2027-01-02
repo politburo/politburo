@@ -20,6 +20,12 @@ const list=document.querySelector("#list"), draft=document.querySelector("textar
 const view=liveView({
  list, status:document.querySelector("#status"), retry:document.querySelector("#retry"), newer:document.querySelector("#newer"),
  selected:()=>draft.dataset.workspace,
+ capture(){return {workspace:draft.dataset.workspace,text:draft.value,focused:document.activeElement===draft,start:draft.selectionStart,end:draft.selectionEnd}},
+ restore(value){
+   draft.dataset.workspace=value.workspace;
+   draft.value=value.text;
+   if(value.focused){draft.focus({preventScroll:true});draft.setSelectionRange(value.start,value.end)}
+ },
  clearSelection(){draft.value="";delete draft.dataset.workspace},
  render(entry,old){
   const node=old??document.createElement("button");

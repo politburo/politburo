@@ -5,6 +5,7 @@ export function followInbox(scope, view) {
   let retry;
   let delay = 1000;
   let last;
+  let continuity;
   let ended = false;
   let away = false;
 
@@ -24,14 +25,21 @@ export function followInbox(scope, view) {
   function disconnect(run, status) {
     if (!current(run)) return;
     stop();
-    if (status === 401 || status === 403) {
+    if (status === 403) {
+      continuity = undefined;
+      last = undefined;
+      view.clear();
+      view.stale(last, start);
+      return;
+    }
+    if (status === 401) {
       ended = true;
       view.clear();
       return;
     }
     view.stale(last, start);
     if (status === 409) return;
-    retry = setTimeout(start, delay);
+    retry = setTimeout(start, delay * (0.5 + Math.random() / 2));
     delay = Math.min(delay * 2, 30000);
   }
 
@@ -93,10 +101,15 @@ export function followInbox(scope, view) {
           run.groups.delete(name);
           view.remove(name);
         }
+        run.incomplete ||= result.warning || result.refresh;
         view.update(result);
         run.waiting.delete(name);
       }
       if (current(run) && !run.waiting.size && !run.connecting && !run.queue.length) {
+        if (run.incomplete) {
+          view.incomplete(start);
+          return;
+        }
         delay = 1000;
         last = new Date();
         view.current(last);
@@ -152,6 +165,7 @@ export function followInbox(scope, view) {
   async function start() {
     stop();
     if (ended || document.hidden || away) return;
+    view.suspend();
     const run = {
       controller: new AbortController(),
       pending: new Set(),
@@ -177,7 +191,11 @@ export function followInbox(scope, view) {
         addresses.set(href, names);
         run.waiting.add(workspace);
       }
-      view.scope(new Set(run.waiting));
+      run.incomplete = initial.coverage !== "known";
+      const same = typeof continuity === "string" && continuity.length > 0 && continuity === initial.continuity;
+      if (!same) last = undefined;
+      continuity = initial.continuity;
+      view.scope(run.waiting, same, !run.incomplete);
       for (const [address, names] of addresses) run.queue.push({ address, names });
       connect(run);
       void drain(run);
@@ -187,13 +205,16 @@ export function followInbox(scope, view) {
   }
 
   function visibility() {
-    if (document.hidden) stop();
-    else void start();
+    if (document.hidden) {
+      stop();
+      if (!ended) view.suspend();
+    } else void start();
   }
-  function leave() {
+  function leave(event) {
     away = true;
     stop();
-    view.clear();
+    if (event.persisted && !ended) view.suspend();
+    else view.clear();
   }
   function restore(event) {
     if (!event.persisted) return;

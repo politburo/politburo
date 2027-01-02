@@ -1,6 +1,7 @@
 // Isolated adapter. The host supplies the row renderer and the selected
 // workspace. No script is installed on an ordinary inbox page.
-export function liveView({ list, render, status, retry, newer, selected, clearSelection }) {
+export function liveView({ list, render, status, retry, newer, selected, clearSelection, capture, restore }) {
+  let saved;
   const rows = new Map();
   const key = ({ workspace, delivery }) => JSON.stringify([workspace, delivery]);
   const bottom = () => list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
@@ -15,13 +16,33 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
         row.node.remove();
         rows.delete(id);
       }
+    if (saved?.workspace === name) saved = undefined;
     if (selected() === name) clearSelection();
   }
   return {
-    scope(names) {
-      const current = selected();
-      if (current && !names.has(current)) clearSelection();
-      for (const row of rows.values()) if (!names.has(row.workspace)) remove(row.workspace);
+    suspend() {
+      const workspace = selected();
+      if (workspace) {
+        const top = list.getBoundingClientRect().top;
+        const anchor = Array.from(list.children).find((node) => node.getBoundingClientRect().bottom > top);
+        const id = Array.from(rows).find(([, row]) => row.node === anchor)?.[0];
+        saved = {
+          workspace,
+          selection: capture(),
+          id,
+          offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
+          following: bottom(),
+        };
+      }
+      clearSelection();
+      rows.clear();
+      list.replaceChildren();
+      newer.hidden = true;
+      retry.hidden = true;
+      status.textContent = "Not live · Checking inbox";
+    },
+    scope(names, same, complete) {
+      if (!same || (complete && saved && !names.has(saved.workspace))) saved = undefined;
     },
     remove,
     update(change) {
@@ -59,18 +80,31 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
         if (anchor?.isConnected) list.scrollTop += anchor.getBoundingClientRect().top - previous;
         if (added) newer.hidden = false;
       }
-      status.textContent = change.warning ? "Coverage incomplete" : "";
+      if (saved && change.workspace === saved.workspace && !change.removed) {
+        const place = rows.get(saved.id)?.node;
+        if (!saved.following && place) list.scrollTop += place.getBoundingClientRect().top - top - saved.offset;
+        if (!selected()) restore(saved.selection);
+        saved = undefined;
+      }
+    },
+    incomplete(again) {
+      status.textContent = "Coverage incomplete · Refresh needed";
+      retry.hidden = false;
+      retry.onclick = again;
     },
     current(at) {
-      if (status.textContent !== "Coverage incomplete") status.textContent = `Current at ${at.toLocaleTimeString()}`;
+      status.textContent = `Current at ${at.toLocaleTimeString()}`;
       retry.hidden = true;
     },
     stale(last, again) {
-      status.textContent = last ? `Last current at ${last.toLocaleTimeString()}` : "Refresh needed";
+      status.textContent = last
+        ? `Not live · Last current at ${last.toLocaleTimeString()}`
+        : "Not live · Refresh needed";
       retry.hidden = false;
       retry.onclick = again;
     },
     clear() {
+      saved = undefined;
       rows.clear();
       list.replaceChildren();
       clearSelection();
