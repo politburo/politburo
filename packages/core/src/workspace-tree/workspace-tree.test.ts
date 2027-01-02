@@ -366,8 +366,14 @@ it("only an explicit position can wait for a holder and a session choice never f
   const first = { topology: "build", to: { kind: "session", position, generation: 1 } } as const;
   expect((await read("ada", 20000, seat)).tree?.target).toEqual({ ...seat, actions: ["inform", "direct"] });
   expect((await read("ada", 20000, first)).tree?.target).toBeUndefined();
-  resultOf(await world.post("send", { commandId: "wait", ...seat, kind: "inform", body: "waiting" }, ada));
+  const waiting = sentAnswer.parse(
+    resultOf(await world.post("send", { commandId: "wait", ...seat, kind: "inform", body: "waiting" }, ada)),
+  );
   const holder = await bind(position, "first");
+  const arrived = receivedAnswer.parse(
+    resultOf(await world.post("receive", { topology: "build", after: 0 }, { authorization: `Bearer ${holder.token}` })),
+  );
+  expect(arrived.notices.map((notice) => notice.delivery)).toEqual(waiting.deliveries);
   const incoming = sentAnswer.parse(
     resultOf(
       await world.post(
@@ -421,6 +427,7 @@ it("checks each action again after a downgrade and loss of one topology", async 
     resultOf(await world.post("bind_role", { ...grant, role, commandId: `add-${role}` }, ada));
   }
   expect((await read("bea", 20000, choice)).tree?.target).toEqual(permitted);
+  expect((await read("bea", 20000, { ...choice, topology: "other" })).tree?.target).toBeUndefined();
   resultOf(await world.post("unbind_role", { ...grant, role: "owner", commandId: "drop-owner" }, ada));
   expect((await read("bea", 20000, choice)).tree?.target).toEqual(permitted);
   resultOf(await world.post("unbind_role", { ...grant, role: "admin", commandId: "drop-admin" }, ada));

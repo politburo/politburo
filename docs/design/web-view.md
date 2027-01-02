@@ -124,7 +124,13 @@ The private [workspaceTree](../../packages/core/src/workspace-tree/workspace-tre
 
 The latest applied document supplies team paths, parents, roles, grants and group ceilings, including empty groups. Count current members by group. Use immutable position ids for selection and show recorded keys and generations separately. A position retired without a drain leaves the tree, while one retired through a drain stays visible even if the same apply starts and ends the drain or the name is later reused. Show when the workspace closed and when the answer was read. Presence comes from the last contact and listening from the last ask. A call can change one without changing the other. The [mail judgement](../decisions/637-mail-attention.md) also handles a standing lapse, and retired mail separates unfinished receipts from unread copies.
 
+The private read can also check [one recipient](../decisions/637-single-target.md). Match the exact topology and immutable position id in the visible tree. A session choice must also match the observed generation. A numbered position can be selected explicitly even while vacant. A group member can be selected only as a session. Omit the target for a retired position, a lost grant or a stale generation. A draining session follows the ordinary send rules for supervisors.
+
+Check Inform and Ask for work separately against the same sender and address rules used at commit. Return the permitted actions with the target, and show closure separately because a person can still send while closed. The actual send checks again. A reply stays bound to its recorded generation.
+
 #### Cost of reading the tree
+
+Without a selection the read uses the same queries as before. A matching selection adds two stream reads in the same transaction, for the topology and the chosen position. The [core test](../../packages/core/src/workspace-tree/workspace-tree.test.ts) counts two additional event rows for a new vacant position in trees of both one and forty positions, and three for the first bound session. These counts grow with the histories of those streams. The test rejects writes.
 
 The [Workers pool test](../../packages/host-cloudflare/src/rows-written/rows-written.test.ts) compares the private read with `listPositions` on the same local fixtures. Each has a second, hidden topology. The 40-position reader can enter one of ten workspaces. After forced eviction, one workspace object resumes. Opening storage and reconciling membership take 11 statements and 23 cursor rows separately. The test calls the core directly, so no browser authentication or directory lookup is included. Every measured read wrote zero rows.
 

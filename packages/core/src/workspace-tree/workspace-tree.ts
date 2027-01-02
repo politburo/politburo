@@ -89,6 +89,7 @@ async function selectedTarget(
 ): Promise<WorkspaceTree["target"]> {
   const row = tree.positions.find((entry) => entry.id === choice.position);
   if (!row || row.state === "retired") return;
+  if (choice.kind !== "session" && choice.kind !== "position") return;
   if (choice.kind === "position" && row.group !== undefined) return;
   if (choice.kind === "session" && choice.generation !== row.generation) return;
   const to =
