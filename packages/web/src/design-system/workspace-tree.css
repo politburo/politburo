@@ -170,6 +170,9 @@
   .workspace-tree .position-link {
     padding-inline: 0;
   }
+  .workspace-tree .position-link:focus-visible {
+    outline-offset: 2px;
+  }
   .workspace-tree[data-selected] nav,
   .workspace-tree:not([data-selected]) #position-detail {
     display: none;

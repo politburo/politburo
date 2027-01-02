@@ -30,6 +30,8 @@ cp packages/host-cloudflare/wrangler.deploy.example.jsonc ~/politburo-deploy/pol
 
 The file holds a deployment's details (its name, hostnames and settings), so it never goes in this repository, which is public. It holds no secret. The part marked "kept equal to wrangler.jsonc" is the Worker itself: the compatibility date, the Durable Objects' bindings and the migrations. When a change to this repository adds a migration to `wrangler.jsonc`, add the same migration, and the binding that comes with it, to the deployment's file before deploying that change; a test keeps the example equal, but nothing can check a file outside the repository. The directory of the deployment's people came this way (26 Dec 2026): a second binding, `DIRECTORY`, to the class `DirectoryObject`, and the migration `v2` that creates it, both as the example shows. A deployment whose file lacks them works as before, and the smoke run tells its owner so on standard error, apart from the record, which is for pasting into a public pull request, but people other than the owner can be added only once it has them.
 
+If Web Analytics is set up automatically for the zone, Cloudflare can inject an analytics script into the page. The page’s content security policy blocks it before it runs, so the browser may report an error on every page. Turning off automatic setup for the zone removes the script and the error. First check whether other sites in the zone rely on automatic collection. They can lose analytics too. If they do, leave automatic setup on until you can exclude this hostname or arrange collection for those sites separately. Keep the policy in place.
+
 ### 2. Deploy
 
 ```sh
